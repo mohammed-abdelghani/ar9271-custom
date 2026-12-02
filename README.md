@@ -22,14 +22,14 @@
 
 | Area | What you get | Evidence |
 |---|---|---|
-| 🔬 **Firmware-resident features** | spectral-triggered auto-scan, thermal governor, auto-ANI v2 (firstep + CCA), RSSI histogram, radio-side MAC filter, mini-netflow, channel NF survey, Block-ACK window, rate-control runtime profiles, TX-power override, reverse telemetry events, post-mortem black box | [08](docs/08-firmware-resident-features.md), [09](docs/09-firmware-v3-batch.md), [12](docs/12-thermal-batch.md) |
-| 🎛️ **Live debugfs control** | ~25 runtime knobs/files on the stock driver path — no rebuild to tune | [docs/](docs/README.md) |
-| 🎯 **Root-caused mystery** | "dies after ~2 custom replies" = any WMI control packet of **exactly 64 B on the wire** wedges the USB controller; proven with usbmon (`EOVERFLOW` × 1401), fixed by shrinking payloads + capping the credit trailer | [13](docs/13-wmi-wedge-root-cause.md) |
-| 📏 **Honest measurements** | noise-floor decode bug found (wrong register field, shift 19 vs 20) — NF now reads **-116/-118 dBm** inside the vendor quality window, with raw-register cross-decode proof | [14](docs/14-stability-pass-final-20261115.md) |
-| 🛡️ **Self-healing host** | watchdog with detection → unbind/bind → NM-reconnect → usbreset ladder, rate-limited, gateway re-derived per check; validated during a **real hang** (channel-hop + subnet-change event) | [14 §2a](docs/14-stability-pass-final-20261115.md) |
-| 📐 **Chip architecture docs** | Mermaid diagrams (EN + AR): SoC blocks, USB endpoint map, TX/RX paths, WMI round-trip, firmware memory map | [15 EN](docs/15-chip-diagrams-en.md) · [16 AR](docs/16-chip-diagrams-ar.md) |
+| **Firmware-resident features** | spectral-triggered auto-scan, thermal governor, auto-ANI v2 (firstep + CCA), RSSI histogram, radio-side MAC filter, mini-netflow, channel NF survey, Block-ACK window, rate-control runtime profiles, TX-power override, reverse telemetry events, post-mortem black box | [08](docs/08-firmware-resident-features.md), [09](docs/09-firmware-v3-batch.md), [12](docs/12-thermal-batch.md) |
+| **Live debugfs control** | ~25 runtime knobs/files on the stock driver path — no rebuild to tune | [docs/](docs/README.md) |
+| **Root-caused mystery** | "dies after ~2 custom replies" = any WMI control packet of **exactly 64 B on the wire** wedges the USB controller; proven with usbmon (`EOVERFLOW` × 1401), fixed by shrinking payloads + capping the credit trailer | [13](docs/13-wmi-wedge-root-cause.md) |
+| **Honest measurements** | noise-floor decode bug found (wrong register field, shift 19 vs 20) — NF now reads **-116/-118 dBm** inside the vendor quality window, with raw-register cross-decode proof | [14](docs/14-stability-pass-final-20261115.md) |
+| **Self-healing host** | watchdog with detection → unbind/bind → NM-reconnect → usbreset ladder, rate-limited, gateway re-derived per check; validated during a **real hang** (channel-hop + subnet-change event) | [14 §2a](docs/14-stability-pass-final-20261115.md) |
+| **Chip architecture docs** | Mermaid diagrams (EN + AR): SoC blocks, USB endpoint map, TX/RX paths, WMI round-trip, firmware memory map | [15 EN](docs/15-chip-diagrams-en.md) · [16 AR](docs/16-chip-diagrams-ar.md) |
 
-## 📐 Architecture at a glance
+## Architecture at a glance
 
 ```mermaid
 flowchart LR
@@ -46,7 +46,7 @@ flowchart LR
     WMI2 --- FEAT --- ANT
 ```
 
-## 📦 Repository structure
+## Repository structure
 
 ```text
 ├── README.md                     ← you are here (EN + AR)
@@ -92,7 +92,7 @@ flowchart LR
   [docs/14 §5](docs/14-stability-pass-final-20261115.md) has exact revert instructions for every
   host-side change. Read [docs/13](docs/13-wmi-wedge-root-cause.md) before touching the WMI paths.
 
-## 🚀 Quick start
+## Quick start
 
 > ℹ️ The trees under `sources/` are **already patched and proven on hardware** — you don't need to apply
 > anything. `patches/` records the same delta as plain diffs, if you prefer to start from pristine upstream
@@ -131,7 +131,7 @@ sudo cat $D/blackbox           # last 16 in-chip events
 sudo cat $D/custom_ping        # WMI round-trip sanity
 ```
 
-## ✅ Tested on / compatibility
+## Tested on / compatibility
 
 | Component | Status | Source |
 |---|---|---|
@@ -142,7 +142,7 @@ sudo cat $D/custom_ping        # WMI round-trip sanity
 | Distro / userspace | Debian 13 (deb13), NetworkManager, `iw`, `usbutils`, `rsync`, `curl`, `bc` | [docs/03](docs/03-current-device-status.md), [docs/14](docs/14-stability-pass-final-20261115.md) |
 | USB | USB 2.0 port (docs recommend USB 2.0 over 3.0 for 2.4 GHz interference) | [docs/04](docs/04-usage-and-troubleshooting.md) |
 
-## 🔍 Quick verification
+## Quick verification
 
 ```bash
 # firmware actually loaded (dev slot, not stock 1.4.0)
@@ -180,7 +180,7 @@ sudo ./scripts/test-all.sh
 - **Occasional RTT spikes (35–372 ms, no loss)** appear in every configuration; judged environmental
   (shared channel), unresolved ([docs/14 §4](docs/14-stability-pass-final-20261115.md)).
 
-## 🔑 Key findings (the parts you won't find upstream)
+## Key findings (the parts you won't find upstream)
 
 1. **The 64-byte WMI wedge** — a WMI control packet of *exactly* 64 B total on EP3 reaches the host successfully,
    then the chip's USB controller stops ACKing EP4 and floods `EOVERFLOW` every ~2 ms. Rule: keep the
@@ -192,7 +192,7 @@ sudo ./scripts/test-all.sh
 4. **Memory budget discipline** — every firmware feature is measured against the ~3.7 KB IRAM margin
    (`.text` 35,467 B of 39,744 B); feature design starts from the byte budget.
 
-## 🙏 Credits and upstream
+## Credits and upstream
 
 - **[open-ath9k-htc-firmware](https://github.com/qca/open-ath9k-htc-firmware)** (Qualcomm Atheros) — the
   upstream firmware tree under `sources/open-ath9k-htc-firmware/` (mixed licensing: Qualcomm Atheros code
@@ -221,18 +221,18 @@ regulatory limits — the docs deliberately treat power above the calibrated def
 > **بناء درايفر مخصص** (حوالي 25 knob حي في debugfs، وقراءات noise floor صادقة)، و**حماية على الجهاز المضيف**
 > (حارس تعليق أثبت نفسه في عطل حقيقي). كل حاجة هنا مسنودة بدليل: تصوير usbmon، وتفكيك ريجسترات، وsoak استقرار.
 
-## 📚 الوثائق
+## الوثائق
 
 | الملف | المحتوى |
 |---|---|
-| [docs/README.md](docs/README.md) | 📂 فهرس كامل للوثائق مع ترتيب قراءة مقترح |
-| [docs/16-chip-diagrams-ar.md](docs/16-chip-diagrams-ar.md) | 🧩 **مخططات الشريحة بالعربية** — كتل الـ SoC، خريطة نقاط نهاية USB، مسارات الإرسال/الاستقبال، رحلة أمر WMI، خريطة الذاكرة |
-| [docs/15-chip-diagrams-en.md](docs/15-chip-diagrams-en.md) | 🧩 نفس المخططات بالإنجليزية |
+| [docs/README.md](docs/README.md) | فهرس كامل للوثائق مع ترتيب قراءة مقترح |
+| [docs/16-chip-diagrams-ar.md](docs/16-chip-diagrams-ar.md) | **مخططات الشريحة بالعربية** — كتل الـ SoC، خريطة نقاط نهاية USB، مسارات الإرسال/الاستقبال، رحلة أمر WMI، خريطة الذاكرة |
+| [docs/15-chip-diagrams-en.md](docs/15-chip-diagrams-en.md) | نفس المخططات بالإنجليزية |
 | [docs/06](docs/06-advanced-firmware-driver-mods.md) → [09](docs/09-firmware-v3-batch.md) | بناء مخصص من السورس + دفعات الميزات (v1 → v2 → v3) |
-| [docs/13](docs/13-wmi-wedge-root-cause.md) | 🎯 السبب الجذري المحسوم بالدليل: حزم WMI بطول 64 بايت-تماماً تعلق متحكم USB |
-| [docs/14](docs/14-stability-pass-final-20261115.md) | 📋 جولة الاستقرار النهائية: جدول تغييرات، قياسات، تعليمات تراجع دقيقة |
+| [docs/13](docs/13-wmi-wedge-root-cause.md) | السبب الجذري المحسوم بالدليل: حزم WMI بطول 64 بايت-تماماً تعلق متحكم USB |
+| [docs/14](docs/14-stability-pass-final-20261115.md) | جولة الاستقرار النهائية: جدول تغييرات، قياسات، تعليمات تراجع دقيقة |
 
-## ⚠️ إخلاء المسؤولية والسلامة
+## إخلاء المسؤولية والسلامة
 
 - **الشغل ده بيعدّل فيرموير بيشتغل على العتاد ودرايفر كيرنل.** فلاش غلط أو wedge أو بناء غير متوافق
   ممكن يخلّي المحوّل مش بيرد — docs/13 وdocs/10 موثّقين حالات كان الحل الوحيد فيها فكّ فيزيائي
@@ -244,7 +244,7 @@ regulatory limits — the docs deliberately treat power above the calibrated def
   [docs/14 §5](docs/14-stability-pass-final-20261115.md) فيه تعليمات تراجع دقيقة لكل تغيير على
   جانب الجهاز. اقرأ [docs/13](docs/13-wmi-wedge-root-cause.md) قبل ما تلمس مسارات WMI.
 
-## 🚀 البداية السريعة
+## البداية السريعة
 
 المتطلبات: لينكس مع هيدرات النواة (`linux-headers-$(uname -r)`، اختُبرت 6.12.x). شجرة `sources/`
 **معدَّلة بالفعل ومثبتة على العتاد** — مش محتاج تطبّق أي patch؛ والـ `patches/` موجودة كسجل الفرق
@@ -268,7 +268,7 @@ sudo ./scripts/apply-stability-tuning.sh                   # udev + powersave + 
 جرّب الميزات: `sudo cat $D/blackbox` و `sudo cat $D/thermal` و `sudo cat $D/custom_ping` —
 والتفاصيل خطوة بخطوة في [docs/06](docs/06-advanced-firmware-driver-mods.md).
 
-## ✅ التوافقية والأجهزة المختبَرة
+## التوافقية والأجهزة المختبَرة
 
 | العنصر | الحالة | المصدر |
 |---|---|---|
@@ -279,7 +279,7 @@ sudo ./scripts/apply-stability-tuning.sh                   # udev + powersave + 
 | التوزيعة / المستخدمون | Debian 13 (deb13)، NetworkManager، `iw`، `usbutils`، `rsync`، `curl`، `bc` | [docs/03](docs/03-current-device-status.md), [docs/14](docs/14-stability-pass-final-20261115.md) |
 | USB | منفذ USB 2.0 (الوثائق بتنصح بـ USB 2.0 بدل 3.0 عشان تداخل 2.4 GHz) | [docs/04](docs/04-usage-and-troubleshooting.md) |
 
-## 🔍 تحقق سريع
+## تحقق سريع
 
 ```bash
 # الفيرموير المحمّل فعلاً (فتحة dev مش الرسمي 1.4.0)
@@ -319,7 +319,7 @@ sudo ./scripts/test-all.sh
 - **قفزات RTT متقطعة (35–372 ms بدون فقدان)** بتظهر في كل الإعدادات؛ اتحكم إنها بيئية
   (قناة مشتركة) ومش متحسومة ([docs/14 §4](docs/14-stability-pass-final-20261115.md)).
 
-## 🙏 المصادر والاعتمادات
+## المصادر والاعتمادات
 
 - **[open-ath9k-htc-firmware](https://github.com/qca/open-ath9k-htc-firmware)** (Qualcomm Atheros) —
   شجرة الفيرموير الأصلية تحت `sources/open-ath9k-htc-firmware/` (تراخيص مختلطة: كود Qualcomm
@@ -332,10 +332,8 @@ sudo ./scripts/test-all.sh
   فكّ الـ NF، والأدوات على جانب الجهاز في `scripts/`. القائمة الكاملة لكل ملف في
   [sources/README.md](sources/README.md).
 
-## ⚖️ الترخيص والاستخدام المسؤول
+## الترخيص والاستخدام المسؤول
 
 - التعديلات اشتقاقية من كود **GPL-2.0** (النواة) وكود **BSD/GPL** (open-ath9k-htc-firmware) — انظر [LICENSE](LICENSE).
 - knob القدرة (`txpower`) موجود للقياسات وبحث ميزانية الرابط — الالتزام بالحدود التنظيمية المحلية مسؤوليتك؛
   الوثائق تعتبر تجاوز القيم المعايرة خارج نطاق العمل.
-
-📅 الحالة: 2026-11-15 · نواة 6.12.117 · فيرموير 1.5 (51,144 بايت) · درايفر v4.1 · مجموعة الاختبار 51 PASS / 2 FAIL موثقين
