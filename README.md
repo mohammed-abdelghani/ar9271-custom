@@ -1,4 +1,4 @@
-# 📡 Custom ath9k_htc Driver & Firmware — TP-Link TL-WN422G v2 (Atheros AR9271)
+# Custom ath9k_htc Driver & Firmware — TP-Link TL-WN422G v2 (Atheros AR9271)
 
 ![Hardware](https://img.shields.io/badge/hardware-AR9271_%22Magpie%2FK2%22-orange)
 ![Driver](https://img.shields.io/badge/driver-ath9k__htc_v4.1-blue)
@@ -14,11 +14,11 @@
 > noise-floor reads), and **host-side resilience** (a hang watchdog that earned its keep in a real hang event).
 > Everything in this repo is backed by evidence: usbmon captures, register cross-decodes, and a 2× stability soak.
 
-**العربية:** ⬇️ القسم العربي في [أسفل الصفحة](#-القسم-العربي).
+**العربية:** القسم العربي في [أسفل الصفحة](#-القسم-العربي).
 
 ---
 
-## ✨ Highlights
+## Highlights
 
 | Area | What you get | Evidence |
 |---|---|---|
@@ -26,7 +26,7 @@
 | **Live debugfs control** | ~25 runtime knobs/files on the stock driver path — no rebuild to tune | [docs/](docs/README.md) |
 | **Root-caused mystery** | "dies after ~2 custom replies" = any WMI control packet of **exactly 64 B on the wire** wedges the USB controller; proven with usbmon (`EOVERFLOW` × 1401), fixed by shrinking payloads + capping the credit trailer | [13](docs/13-wmi-wedge-root-cause.md) |
 | **Honest measurements** | noise-floor decode bug found (wrong register field, shift 19 vs 20) — NF now reads **-116/-118 dBm** inside the vendor quality window, with raw-register cross-decode proof | [14](docs/14-stability-pass-final-20261115.md) |
-| **Self-healing host** | watchdog with detection → unbind/bind → NM-reconnect → usbreset ladder, rate-limited, gateway re-derived per check; validated during a **real hang** (channel-hop + subnet-change event) | [14 §2a](docs/14-stability-pass-final-20261115.md) |
+| **Self-healing host** | watchdog with detection → unbind/bind → NM-reconnect → usbreset ladder, rate-limited, gateway re-derived per check; validated during a **real hang** (channel-hop + subnet-change event) | [14, section 2a](docs/14-stability-pass-final-20261115.md) |
 | **Chip architecture docs** | Mermaid diagrams (EN + AR): SoC blocks, USB endpoint map, TX/RX paths, WMI round-trip, firmware memory map | [15 EN](docs/15-chip-diagrams-en.md) · [16 AR](docs/16-chip-diagrams-ar.md) |
 
 ## Architecture at a glance
@@ -80,7 +80,7 @@ flowchart LR
 > original paths under their original licenses. The project delta is in `patches/`; see
 > [sources/README.md](sources/README.md).
 
-## ⚠️ Safety and disclaimer
+## Safety and disclaimer
 
 - **This modifies hardware-facing firmware and a kernel driver.** A bad flash, a wedge, or an incompatible
   build can leave the adapter unresponsive — docs/13 and docs/10 document cases where only a physical
@@ -89,12 +89,12 @@ flowchart LR
   warranty, use at your own risk" applies. It was tested **only** on the hardware and kernel listed in
   tested **only** on the hardware and kernel listed in the *Tested on / compatibility* table below.
 - **Always keep a way back.** `scripts/rollback.sh` restores the stock driver + firmware, and
-  [docs/14 §5](docs/14-stability-pass-final-20261115.md) has exact revert instructions for every
+  [docs/14, section 5](docs/14-stability-pass-final-20261115.md) has exact revert instructions for every
   host-side change. Read [docs/13](docs/13-wmi-wedge-root-cause.md) before touching the WMI paths.
 
 ## Quick start
 
-> ℹ️ The trees under `sources/` are **already patched and proven on hardware** — you don't need to apply
+> **Note:** The trees under `sources/` are **already patched and proven on hardware** — you don't need to apply
 > anything. `patches/` records the same delta as plain diffs, if you prefer to start from pristine upstream
 > (instructions in [sources/README.md](sources/README.md)). Build outputs go to a space-free mirror
 > (`BUILD_DIR` env override, default `~/ath9k-fw-build`) because the firmware Makefile breaks on paths
@@ -160,7 +160,7 @@ echo 1234 | sudo tee $D/custom_ping && cat $D/custom_ping  # pings=1, pong=1
 sudo ./scripts/test-all.sh
 ```
 
-## ⚠️ Known limitations
+## Known limitations
 
 - **`ack_timeout` cannot hold its value** — mac80211 and the ROM shadow rewrite register `0x8014` on every
   wake; this is the source of the 2 documented test FAILs. Deliberately out of scope for short-range links
@@ -174,11 +174,11 @@ sudo ./scripts/test-all.sh
 - **`custom_rx_hooks` defaults to 0** — enabling the RX hooks re-produced the wedge signature in testing;
   they remain a runtime Bisect tool, not a default ([docs/12](docs/12-thermal-batch.md)).
 - **`thermal avg_rssi` reads 0 with hooks off** — RSSI sampling depends on the RX hook path
-  ([docs/14 §4](docs/14-stability-pass-final-20261115.md)).
+  ([docs/14, section 4](docs/14-stability-pass-final-20261115.md)).
 - **Boot-time firmware persistence** was verified by config, not yet by a reboot at publication time —
-  see [docs/14 §3](docs/14-stability-pass-final-20261115.md).
+  see [docs/14, section 3](docs/14-stability-pass-final-20261115.md).
 - **Occasional RTT spikes (35–372 ms, no loss)** appear in every configuration; judged environmental
-  (shared channel), unresolved ([docs/14 §4](docs/14-stability-pass-final-20261115.md)).
+  (shared channel), unresolved ([docs/14, section 4](docs/14-stability-pass-final-20261115.md)).
 
 ## Key findings (the parts you won't find upstream)
 
@@ -205,7 +205,7 @@ sudo ./scripts/test-all.sh
   decode fix, and the host-side tooling in `scripts/`. See [sources/README.md](sources/README.md) for
   the per-file modification manifest.
 
-## ⚠️ Responsible use
+## Responsible use
 
 The TX-power knob (`txpower`) exists for measurement and link-budget research. Stay within your local
 regulatory limits — the docs deliberately treat power above the calibrated defaults as out of scope.
@@ -241,7 +241,7 @@ regulatory limits — the docs deliberately treat power above the calibrated def
   "بدون ضمان، الاستخدام على مسؤوليتك" هي اللي شغّالة. اتختبر **فقط** على العتاد والنواة المذكورين
   في جدول *التوافقية والأجهزة المختبَرة* تحت.
 - **دايماً سيبلك طريق للرجوع.** `scripts/rollback.sh` بيرجّع الدرايفر والفيرموير الأصليين، و
-  [docs/14 §5](docs/14-stability-pass-final-20261115.md) فيه تعليمات تراجع دقيقة لكل تغيير على
+  [docs/14, section 5](docs/14-stability-pass-final-20261115.md) فيه تعليمات تراجع دقيقة لكل تغيير على
   جانب الجهاز. اقرأ [docs/13](docs/13-wmi-wedge-root-cause.md) قبل ما تلمس مسارات WMI.
 
 ## البداية السريعة
@@ -297,7 +297,7 @@ echo 1234 | sudo tee $D/custom_ping && cat $D/custom_ping  # pings=1, pong=1
 sudo ./scripts/test-all.sh
 ```
 
-## ⚠️ القيود المعروفة
+## القيود المعروفة
 
 - **`ack_timeout` مش بيحتفظ بقيمته** — mac80211 وظل ROM بيعيدوا كتابة الريجستر `0x8014` مع كل
   wake؛ وده مصدر الـ FAILين الموثقين في الاختبار. متروك عمداً بره النطاق للينكات قصيرة المدى
@@ -313,11 +313,11 @@ sudo ./scripts/test-all.sh
 - **`custom_rx_hooks` افتراضياً = 0** — تفعيله أعاد إنتاج توقيع الـ wedge في الاختبارات؛ بيفضل
   أداة Bisect وقت التشغيل مش افتراضي ([docs/12](docs/12-thermal-batch.md)).
 - **`thermal avg_rssi` بيقرأ 0 مع الـ hooks مقفولة** — عينات RSSI معتمدة على مسار RX hook
-  ([docs/14 §4](docs/14-stability-pass-final-20261115.md)).
+  ([docs/14, section 4](docs/14-stability-pass-final-20261115.md)).
 - **استمرارية الفيرموير عند الإقلاع** اتأكدت بالإعدادات مش بإعادة تشغيل فعلية وقت النشر —
-  التفاصيل في [docs/14 §3](docs/14-stability-pass-final-20261115.md).
+  التفاصيل في [docs/14, section 3](docs/14-stability-pass-final-20261115.md).
 - **قفزات RTT متقطعة (35–372 ms بدون فقدان)** بتظهر في كل الإعدادات؛ اتحكم إنها بيئية
-  (قناة مشتركة) ومش متحسومة ([docs/14 §4](docs/14-stability-pass-final-20261115.md)).
+  (قناة مشتركة) ومش متحسومة ([docs/14, section 4](docs/14-stability-pass-final-20261115.md)).
 
 ## المصادر والاعتمادات
 

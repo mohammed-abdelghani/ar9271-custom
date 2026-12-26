@@ -1,11 +1,11 @@
-# 🧩 AR9271 Chip Diagrams — Functional Architecture (English)
+# AR9271 Chip Diagrams — Functional Architecture (English)
 
 > **Scope:** functional architecture of the Qualcomm Atheros **AR9271** as used by this project — verified against the
 > driver/firmware source trees in [`sources/`](../patches/) and live measurements (`usbmon`, debugfs, dmesg) documented in
 > [10](10-debug-session-log.md), [13](13-wmi-wedge-root-cause.md) and [14](14-stability-pass-final-20261115.md).
 > **Arabic version:** [16-chip-diagrams-ar.md](16-chip-diagrams-ar.md)
 >
-> ℹ️ Board-level schematics (PCB, PA matching, antenna network) are TP-Link proprietary and not published — these diagrams
+> **Note:** Board-level schematics (PCB, PA matching, antenna network) are TP-Link proprietary and not published — these diagrams
 > cover the chip and firmware/driver architecture instead. All diagrams are [Mermaid](https://mermaid.js.org/) and render
 > natively on GitHub.
 
@@ -30,7 +30,7 @@ flowchart LR
     end
     subgraph USB["USB 2.0 bus"]
         EP0["EP0<br/>control / enumeration"]
-        EPC["bulk endpoints<br/>see §3"]
+        EPC["bulk endpoints<br/>see section 3"]
     end
     subgraph CHIP["AR9271 SoC (Magpie/K2)"]
         FW["custom firmware v1.5<br/>46 WMI commands"]
@@ -83,7 +83,7 @@ wedge ([13](13-wmi-wedge-root-cause.md)).
 |---|---|---|---|
 | EP0 | bidir | USB control / enumeration, `usbreset` | standard |
 | **EP4 OUT** | host → target | **WMI commands** (HIF `PIPE_COMMAND` = 4, max msg 512 B on K2) | usbmon `SUB-OUT ep4` |
-| **EP3 IN** | target → host | **WMI responses + credit/interrupt reports** (HIF pipe 3) — *total wire size must stay < 64 B, see §6* | usbmon `RCV-IN ep3` |
+| **EP3 IN** | target → host | **WMI responses + credit/interrupt reports** (HIF pipe 3) — *total wire size must stay < 64 B, see section 6* | usbmon `RCV-IN ep3` |
 | EP2 IN | target → host | WLAN RX frames (HIF `PIPE_RX` = 2; firmware sends via HTC `RX_ENDPOINT_ID`) | fw source `if_ath.c:69` |
 | EP1 / EP5 / EP6 OUT | host → target | WLAN TX pipes (HIF `TX` = 1, `HP_TX` = 5, `MP_TX` = 6) — beacon / CAB / mgmt / data-QoS services | fw `hif_usb.h` |
 
@@ -165,7 +165,7 @@ sequenceDiagram
 
 The RX-side custom hooks default **off** (`custom_rx_hooks=0`) — the stable baseline. The "dies after ~2 custom replies"
 mystery that forced this off was root-caused and **fixed** ([13](13-wmi-wedge-root-cause.md)): it was never the hooks,
-it was 64-byte WMI control packets wedging the USB controller (§6).
+it was 64-byte WMI control packets wedging the USB controller (section 6).
 
 ---
 
@@ -180,7 +180,7 @@ sequenceDiagram
     T->>T: dispatch by cmd ID<br/>custom IDs 0x21-0x2F
     T-->>D: response on EP3 IN<br/>HTC hdr + WMI hdr + payload + credit trailer
     D->>D: wmi_diag: issued − timeouts = replies
-    Note over D,T: ⚠️ RULE: total EP3 packet &lt; 64 B on the wire.<br/>Exactly 64 B wedges the USB controller —<br/>reply reaches the host, then EP4 stops ACKing and<br/>EP3 floods EOVERFLOW every ~2 ms (usbmon-proven).<br/>Firmware caps the credit trailer (≤ 60 B, HTC_EP3_SAFE_PACKET).
+    Note over D,T:  RULE: total EP3 packet &lt; 64 B on the wire.<br/>Exactly 64 B wedges the USB controller —<br/>reply reaches the host, then EP4 stops ACKing and<br/>EP3 floods EOVERFLOW every ~2 ms (usbmon-proven).<br/>Firmware caps the credit trailer (≤ 60 B, HTC_EP3_SAFE_PACKET).
 ```
 
 The three commands that historically crossed the limit (rssi_hist 48-bin, chan_survey s16-NF, netflow) were all
@@ -237,4 +237,4 @@ Binary: `htc_9271-1.dev.0.fw` = **51,144 bytes** (loaded with `use_dev_fw=1`, cu
 
 ---
 
-📅 Generated from the project's own source trees + live measurements, 2026-11-15 · kernel 6.12.117 · firmware 1.5 (51,144 B) · driver v4.1
+Generated from the project's own source trees + live measurements, 2026-11-15 · kernel 6.12.117 · firmware 1.5 (51,144 B) · driver v4.1

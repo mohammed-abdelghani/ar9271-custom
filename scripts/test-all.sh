@@ -255,7 +255,7 @@ fi
 
 echo
 echo "== 9) v3: long-distance ACK timeout (200 -> 32) =="
-# KNOWN LIMITATION (docs/10 §6, refined this session): the WMI round trip and
+# KNOWN LIMITATION (docs/10 section 6, refined this session): the WMI round trip and
 # the target-side write are proven (blackbox logs the received value), but
 # register 0x8014 on the K2 does not hold a host-written value: mac80211
 # rewrites it on every channel config and the ROM re-shadows MAC registers

@@ -1,4 +1,4 @@
-# 📋 Final Stability Pass — TL-WN422G v2 (AR9271) — 2026-11-15
+# Final Stability Pass — TL-WN422G v2 (AR9271) — 2026-11-15
 
 > Scope: stability first, then throughput/range. One change at a time, each measured.
 > Session log files: `logs/` (baseline-phase1.log, txpower-*.log, test-all-v4.1*.log, soak-2h.log).
@@ -11,8 +11,8 @@
 | 1 | USB autosuspend rule `/etc/udev/rules.d/91-ath9k-htc-stability.rules` (new, 0cf3:1006 only) | No rule; runtime `control=on` only by luck (powertop installed, its service disabled — nothing persisted the state) | Rule present; `udevadm verify`: 1 OK / 0 FAIL; device re-trigger sets `control=on`, `autosuspend_delay=-1000` (kernel "disabled"), stays `active` after 5 s idle | **yes** — `udevadm verify` + live `udevadm trigger` + idle check |
 | 2 | NM global power-save off `/etc/NetworkManager/conf.d/90-wifi-powersave-off.conf` (`wifi.powersave=2`) (new) | Only the ".... 1" profile had PS off; any new profile would default to `auto` (PS signature: 105 ms RTT spikes, docs/11) | `nmcli general reload` clean; runtime `Power save: off` | **yes** — `iw get power_save` after reload |
 | 3 | Regulatory domain → **EG** `/etc/systemd/system/regdom-eg.service` (new, enabled) | `CN` — came **over the air** from the AP beacon (no local config existed; this NM build has no `wifi.country` key) | `country EG: DFS-ETSI`, user-level; verified sticky **while associated to the CN-advertising AP** (user regdom > beacon IE). 2.4 GHz: ch 1–13 @ 20 dBm — no operational change | **yes** — `iw reg get` shows EG during association |
-| 4 | Boot probe `/etc/systemd/system/ath9k-boot-probe.service` + `ath9k-fw-build/boot-fw-probe.sh` (new, enabled) | Boot-time fw 1.4.0 on 2026-11-15 15:20 boot — because the modprobe conf was created 15:31 (after boot). Initramfs checked: **no ath9k modules inside** → no initramfs problem; next boot should load 1.5 | Every boot appends fw version + params + regdom + PM state to `/var/log/ath9k-boot.log` | partially — service enabled and manually proven to log correctly; **full proof = next reboot (see §3)** |
-| 5 | Watchdog `ath9k-fw-build/ath9k-watchdog.sh` (v4.2) + `ath9k-watchdog.service` (new, enabled, Restart=always) | none | Detects: ping fail + frozen tx/rx counters ×3 (≈15–20 s) → **1)** driver unbind/bind → **2)** NM reconnect (re-association + DHCP) → **3)** `usbreset` → physical-replug advice. Ping fail with moving counters = association problem → logged, **no reset**. Gateway **re-derived every check** (survives subnet changes). Rate limit 3 recoveries/hour, ALERT logged once per episode. Logs `/var/log/ath9k-watchdog.log` | **yes** — `--selftest` dry-run + **a real hang on 2026-11-15 17:22 (see §2a)**: detection, 2× unbind/bind + usbreset, rate-limit refusal, and correct "association problem, no reset" classification all observed live |
+| 4 | Boot probe `/etc/systemd/system/ath9k-boot-probe.service` + `ath9k-fw-build/boot-fw-probe.sh` (new, enabled) | Boot-time fw 1.4.0 on 2026-11-15 15:20 boot — because the modprobe conf was created 15:31 (after boot). Initramfs checked: **no ath9k modules inside** → no initramfs problem; next boot should load 1.5 | Every boot appends fw version + params + regdom + PM state to `/var/log/ath9k-boot.log` | partially — service enabled and manually proven to log correctly; **full proof = next reboot (see section 3)** |
+| 5 | Watchdog `ath9k-fw-build/ath9k-watchdog.sh` (v4.2) + `ath9k-watchdog.service` (new, enabled, Restart=always) | none | Detects: ping fail + frozen tx/rx counters ×3 (≈15–20 s) → **1)** driver unbind/bind → **2)** NM reconnect (re-association + DHCP) → **3)** `usbreset` → physical-replug advice. Ping fail with moving counters = association problem → logged, **no reset**. Gateway **re-derived every check** (survives subnet changes). Rate limit 3 recoveries/hour, ALERT logged once per episode. Logs `/var/log/ath9k-watchdog.log` | **yes** — `--selftest` dry-run + **a real hang on 2026-11-15 17:22 (see section 2a)**: detection, 2× unbind/bind + usbreset, rate-limit refusal, and correct "association problem, no reset" classification all observed live |
 | 6 | `CONFIG_ATH_DEBUG` compiled in (`ath9k-htc.kbuild`, backup kept) | ath_dbg = no-op ("Timeout waiting for WMI" string: **0** matches in deployed .ko) | ath_dbg live: `ath: phyX: Set channel…`, `Configure tx…` printed with mask 0x2601; **runtime mask** via debugfs `$D/debug` (0x2601→output; 0x400→quiet, verified A/B); default at load = FATAL-only (0x400, quiet) | **yes** — strings check + dmesg A/B across mask writes |
 | 7 | **NF node fix** (driver v4.1): `read_file_nf` field mask `AR_PHY_MINCCA_PWR` (shift 19) → `AR9280_PHY_MINCCA_PWR` (shift 20), matches stock `ar9002_hw_do_getnf`; `raw=` now printed | All previous NF readings were wrong-field decodes: -236 (idle) / -43 (associated, docs/13 claimed "real") were artifacts | Associated NF = **-116/-118 dBm** — inside the 9271 vendor good window (**-127…-116**, nominal -118). Raw `0x18c1cf9c` cross-decodes: old mask → -232 (matches old readings), new mask → -116. NF stable across traffic, independent of RSSI (-17) → real calibrated NF, **not** RSSI/CCA | **yes** — raw-register decode proof + vendor window + RSSI independence |
 | 8 | `test-all.sh` v4.1 (backup kept): `health()` sanity gates + NF honesty gate | Old parser could show phantom counts (the "46K timeouts" artifact class); NF gate had a hole (-43 passed as "plausible") | `health()`: unparseable-count detection, u16 wrap-aware delta, impossible-jump (>6) refusal, diag invariant cross-check (tx − timeouts == rsp). NF gate: 9271 window tiers + association note | **yes** — 2 full suite runs; final: **PASS=51 FAIL=2** (the 2 = intentional `ack_timeout` readback FAILs, documented limitation) |
@@ -36,7 +36,7 @@
 | Load burst | 1000×1200 B @100 pps: 0% loss, max 40 ms | 500×1200 B: 0% loss, max 44–46 ms | 0 tx retries / 0 failed in **all** runs |
 | TCP download (cachefly 10 MB, adapter-bound) | 1.25 / 1.34 MB/s | 1.19 / 1.32 MB/s | ceiling = ISP (~10–13 Mbps), not the adapter |
 | WMI suite | PASS=50 FAIL=3 | **PASS=51 FAIL=2** | the fixed FAIL = the NF artifact |
-| 2 h soak (ping every 10 s + 5-min load blocks + watchdog) | — | **run 1 + run 2, see §2a/§2b** | run 1 interrupted by a network-infrastructure change; run 2 = clean 2 h |
+| 2 h soak (ping every 10 s + 5-min load blocks + watchdog) | — | **run 1 + run 2, see sections 2a and 2b** | run 1 interrupted by a network-infrastructure change; run 2 = clean 2 h |
 
 ### 2a) Unplanned LIVE event during soak run 1 — the watchdog earned its keep
 
@@ -72,7 +72,7 @@ If item 1 shows 1.4.0 again → tell me / open a session; that would mean someth
 
 ## 4) Still unresolved (stated plainly)
 
-1. **Boot-time firmware persistence** — not yet proven; needs the reboot in §3 (everything else about the config is verified live).
+1. **Boot-time firmware persistence** — not yet proven; needs the reboot in section 3 (everything else about the config is verified live).
 2. **`ack_timeout` knob** — deliberately out of scope (short-range link). The WMI path works and the blackbox records the write, but 0x8014 does not hold (mac80211 + ROM shadow rewrite). Unchanged from docs/13.
 3. **Watchdog's real-hang recovery** — detection and recovery *ladder* are selftest-verified, and the reload-time behavior was live-verified, but a true hang has not occurred yet; the soak's trigger count (expected 0) is not a test of recovery.
 4. **RTT spikes (35–372 ms, no loss)** — appear in every configuration, both today's and earlier sessions'. 0% loss, 0 retries — not an adapter-defect signature. Most probable: airtime on the shared channel (co-channel neighbor at -36 dBm + the laptop's second radio on the same AP/channel). Environmental; unresolved.
@@ -122,4 +122,4 @@ Files kept intentionally: `ath9k-watchdog.sh` and `boot-fw-probe.sh` (the servic
 
 `/etc/sudoers.d/99-ath9k-diag` — status at end of session: see final chat report (removed / kept, with reason).
 
-📅 Session: 2026-11-15, kernel 6.12.117+deb13-amd64, iface `wlx001122334455` (0cf3:1006)
+Session: 2026-11-15, kernel 6.12.117+deb13-amd64, iface `wlx001122334455` (0cf3:1006)

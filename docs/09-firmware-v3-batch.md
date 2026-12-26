@@ -1,10 +1,10 @@
-# 🧠 دفعة v3 — 13 ميزة إقامة كاملة في الفيرموير
+# دفعة v3 — 13 ميزة إقامة كاملة في الفيرموير
 
 > **التاريخ:** 2026-11-14 | **الكيرنال:** 6.12.117 | **الفيرموير:** 51,140 بايت — **46 أمر WMI**
 > المرحلة الثالثة: كل الميزات تتنفذ داخل معالج Xtensa، والدرايفَر واجهة لها فقط.
 > **قاعدة الصنعة:** كل ردود WMI ≤ 64 بايت (سقف مجمع الرد — تجاوزه = assert داخل الشريحة، موثق في [08](08-firmware-resident-features.md)).
 
-## 📋 الميزات الـ 13
+## الميزات الـ 13
 
 | # | الميزة | واجهة debugfs | ينفذها |
 |---|---|---|---|
@@ -17,12 +17,12 @@
 | 7 | **Mini-NetFlow في الراديو** — 6 MACs × فريمات/بايت (تعبئة تلقائية) | `netflow` | `if_ath.c` (خطاف RX) |
 | 8 | **Auto-ANI v2** — firstep + **إزاحة CCA threshold** ±3dB | `ani_auto` | `if_ath.c` |
 | 9 | **Auto-Spectral** — مسح طيفي تلقائي عند انفجار أخطاء PHY | `auto_spectral` | الفيرموير (سجل `0x9910`) |
-| 10 | **Black Box 📦** — ring buffer 16 حدث (ANI steps، watchdog، spectral، قنوات...) | `blackbox` (4 صفحات) | `if_ath.c` |
+| 10 | **Black Box ** — ring buffer 16 حدث (ANI steps، watchdog، spectral، قنوات...) | `blackbox` (4 صفحات) | `if_ath.c` |
 | 11 | عداد الفريمات المفلترة | `macfilter` + `telemetry` | `if_ath.c` |
 | 12 | بصمة post-mortem عبر الـ black box (watchdog strikes قبل أي FATAL) | `blackbox` | `if_ath.c` |
 | 13 | LED patterns | — | مؤجلة (تكلفة workqueue جديدة مقابل قيمة منخفضة — موثق) |
 
-## 🔌 أوامر WMI الجديدة (v3)
+## أوامر WMI الجديدة (v3)
 
 | ID | الأمر | الاتجاه |
 |---|---|---|
@@ -36,14 +36,14 @@
 
 **الإجمالي: 46 أمر WMI** (31 رسمي + 15 مخصص) + event معكوس واحد.
 
-## 🧪 الاختبار (بعد deploy)
+## الاختبار (بعد deploy)
 
 ```bash
 sudo ~/ath9k-fw-build/deploy.sh
 sudo ~/ath9k-fw-build/test-all.sh
 ```
 
-## ⚙️ تفاصيل هندسية
+## تفاصيل هندسية
 
 - **airtime**: يحسب عند بناء السلسلة `frameLen×8×1000/rateKbps` لكل خانة (يشمل إعادة الإرسال) — تقدير إشغال القناة لكل معدل
 - **BAW**: تُطبق فوراً على كل الـ TIDs الحية (`ATH_AN_2_TID` على `sc_sta[]` الصالحة) وعلى الجديدة
@@ -51,4 +51,4 @@ sudo ~/ath9k-fw-build/test-all.sh
 - **auto-spectral**: يكتب `AR_PHY_SPECTRAL_SCAN (0x9910) |= ENA|ACTIVE` مباشرة، ويعطل بعد 3 نوافذ تلقائياً
 - **الذاكرة**: الإضافات ~350 بايت statics — headroom كان 4.9KB
 
-📅 آخر تحديث: 2026-11-14
+آخر تحديث: 2026-11-14
