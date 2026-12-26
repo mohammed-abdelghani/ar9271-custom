@@ -280,6 +280,18 @@ static void ath9k_multi_regread(void *hw_priv, u32 *addr,
 	}
 }
 
+/* CUSTOM BUILD v4.2: while an ack_timeout override is set (debugfs
+ * ack_timeout), force the AR_TIME_OUT ACK field on every host register
+ * write so mac80211's per-channel-config value cannot clobber the knob.
+ * Only the low 14-bit ACK field is replaced; the CTS field is preserved. */
+static u32 ath9k_regwrite_subst_ack_timeout(struct ath9k_htc_priv *priv,
+					     u32 reg_offset, u32 val)
+{
+	if (reg_offset == AR_TIME_OUT && priv->debug.ack_timeout_override)
+		val = (val & ~AR_TIME_OUT_ACK) | priv->debug.ack_timeout_override;
+	return val;
+}
+
 static void ath9k_regwrite_multi(struct ath_common *common)
 {
 	struct ath9k_htc_priv *priv = common->priv;
@@ -306,7 +318,7 @@ static void ath9k_regwrite_single(void *hw_priv, u32 val, u32 reg_offset)
 	struct ath9k_htc_priv *priv = common->priv;
 	const __be32 buf[2] = {
 		cpu_to_be32(reg_offset),
-		cpu_to_be32(val),
+		cpu_to_be32(ath9k_regwrite_subst_ack_timeout(priv, reg_offset, val)),
 	};
 	int r;
 
@@ -332,8 +344,7 @@ static void ath9k_regwrite_buffer(void *hw_priv, u32 val, u32 reg_offset)
 	priv->wmi->multi_write[priv->wmi->multi_write_idx].reg =
 		cpu_to_be32(reg_offset);
 	priv->wmi->multi_write[priv->wmi->multi_write_idx].val =
-		cpu_to_be32(val);
-
+		cpu_to_be32(ath9k_regwrite_subst_ack_timeout(priv, reg_offset, val));
 	priv->wmi->multi_write_idx++;
 
 	/* If the buffer is full, send it out. */
@@ -463,6 +474,18 @@ static void ath9k_enable_rmw_buffer(void *hw_priv)
 	atomic_inc(&priv->wmi->m_rmw_cnt);
 }
 
+/* CUSTOM BUILD v4.2: RMW variant of the ack_timeout override - rewrite the
+ * set/clr masks so the firmware's read-modify-write lands the user value in
+ * the AR_TIME_OUT ACK field while preserving the CTS field. */
+static void ath9k_reg_rmw_subst_ack_timeout(struct ath9k_htc_priv *priv,
+					     u32 reg_offset, u32 *set, u32 *clr)
+{
+	if (reg_offset == AR_TIME_OUT && priv->debug.ack_timeout_override) {
+		*clr |= AR_TIME_OUT_ACK;
+		*set = (*set & ~AR_TIME_OUT_ACK) | priv->debug.ack_timeout_override;
+	}
+}
+
 static void ath9k_reg_rmw_single(void *hw_priv,
 				 u32 reg_offset, u32 set, u32 clr)
 {
@@ -491,6 +514,8 @@ static u32 ath9k_reg_rmw(void *hw_priv, u32 reg_offset, u32 set, u32 clr)
 	struct ath_hw *ah = hw_priv;
 	struct ath_common *common = ath9k_hw_common(ah);
 	struct ath9k_htc_priv *priv = common->priv;
+
+	ath9k_reg_rmw_subst_ack_timeout(priv, reg_offset, &set, &clr);
 
 	if (test_bit(HTC_FWFLAG_NO_RMW, &priv->fw_flags)) {
 		u32 val;

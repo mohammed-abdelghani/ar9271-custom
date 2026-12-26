@@ -400,6 +400,9 @@ struct ath9k_debug {
 	u32 rc_num_tries, rc_num_rates;
 	u32 baw_size;
 	u32 ack_timeout;
+	/* CUSTOM BUILD v4.2: user-forced AR_TIME_OUT ACK field value
+	 * (0 = follow the platform's per-channel-config value) */
+	u32 ack_timeout_override;
 	u32 freq_note_entries;
 	u8 netflow_count;
 	u8 netflow_macs[WMI_CUSTOM_NETFLOW_MAX][6];
@@ -552,6 +555,7 @@ struct ath9k_htc_priv {
 	struct tasklet_struct swba_tasklet;
 	struct tasklet_struct rx_tasklet;
 	struct delayed_work ani_work;
+	struct delayed_work ack_timeout_wq;
 	struct tasklet_struct tx_failed_tasklet;
 	struct work_struct ps_work;
 	struct work_struct fatal_work;

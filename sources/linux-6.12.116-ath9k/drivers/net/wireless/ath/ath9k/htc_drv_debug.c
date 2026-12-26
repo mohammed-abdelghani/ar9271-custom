@@ -18,6 +18,8 @@
 #include "ani.h"
 #include "ar9002_phy.h" /* CUSTOM BUILD: ANI-style PHY registers (AR_PHY_FIND_SIG*) */
 
+#define ACK_TIMEOUT_REASSERT_MS 500
+
 static ssize_t read_file_tgt_int_stats(struct file *file, char __user *user_buf,
 				       size_t count, loff_t *ppos)
 {
@@ -930,6 +932,15 @@ static ssize_t read_file_ack_timeout(struct file *file, char __user *user_buf,
 	ret = ath9k_wmi_longdist(priv->wmi, 0, &cur);
 	if (ret)
 		return ret;
+	/* CUSTOM BUILD v4.2: re-assert a live override before reporting so the
+	 * readback reflects the enforced value, not a ROM re-shadow. */
+	if (priv->debug.ack_timeout_override &&
+	    cur != priv->debug.ack_timeout_override) {
+		u32 fixed = 0;
+		if (!ath9k_wmi_longdist(priv->wmi,
+					priv->debug.ack_timeout_override, &fixed))
+			cur = fixed;
+	}
 	priv->debug.ack_timeout = cur;
 
 	len = sprintf(buf, "ack_timeout=%u us (long-distance knob, max 0x3FFF)\n", cur);
@@ -949,14 +960,25 @@ static ssize_t write_file_ack_timeout(struct file *file,
 	if (ret)
 		return ret;
 
-	if (val < 1 || val > 0x3FFF)
+	if (val > 0x3FFF)
 		return -EINVAL;
+
+	/* CUSTOM BUILD v4.2: writing 0 clears the platform-write override so
+	 * host register writes follow mac80211 again. */
+	if (val == 0) {
+		priv->debug.ack_timeout_override = 0;
+		cancel_delayed_work_sync(&priv->ack_timeout_wq);
+		return count;
+	}
 
 	ret = ath9k_wmi_longdist(priv->wmi, (u32)val, &cur);
 	if (ret)
 		return ret;
 
 	priv->debug.ack_timeout = cur;
+	priv->debug.ack_timeout_override = cur;
+	mod_delayed_work(system_wq, &priv->ack_timeout_wq,
+			 msecs_to_jiffies(ACK_TIMEOUT_REASSERT_MS));
 	return count;
 }
 
@@ -967,6 +989,24 @@ static const struct file_operations fops_ack_timeout = {
 	.owner = THIS_MODULE,
 	.llseek = default_llseek,
 };
+
+/* CUSTOM BUILD v4.2: the AR9271 ROM re-shadows MAC registers (including
+ * AR_TIME_OUT) on target doze/wake cycles, so a one-shot debugfs write does
+ * not survive. While an ack_timeout override is set, re-assert it
+ * periodically through the WMI long-distance command. */
+static void ath9k_ack_timeout_reassert_work(struct work_struct *work)
+{
+	struct ath9k_htc_priv *priv =
+		container_of(work, struct ath9k_htc_priv, ack_timeout_wq.work);
+	u32 cur = 0, ovr = priv->debug.ack_timeout_override;
+
+	if (!ovr || !priv->wmi)
+		return;
+
+	ath9k_wmi_longdist(priv->wmi, ovr, &cur);
+	schedule_delayed_work(&priv->ack_timeout_wq,
+			      msecs_to_jiffies(ACK_TIMEOUT_REASSERT_MS));
+}
 
 static ssize_t read_file_chan_survey(struct file *file, char __user *user_buf,
 				     size_t count, loff_t *ppos)
@@ -1804,6 +1844,7 @@ void ath9k_htc_get_et_stats(struct ieee80211_hw *hw,
 
 void ath9k_htc_deinit_debug(struct ath9k_htc_priv *priv)
 {
+	cancel_delayed_work_sync(&priv->ack_timeout_wq);
 	ath9k_cmn_spectral_deinit_debug(&priv->spec_priv);
 }
 
@@ -1811,6 +1852,8 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
 {
 	struct ath_common *common = ath9k_hw_common(ah);
 	struct ath9k_htc_priv *priv = common->priv;
+
+	INIT_DELAYED_WORK(&priv->ack_timeout_wq, ath9k_ack_timeout_reassert_work);
 
 	priv->debug.debugfs_phy = debugfs_create_dir(KBUILD_MODNAME,
 					     priv->hw->wiphy->debugfsdir);
