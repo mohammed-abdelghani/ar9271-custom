@@ -1054,6 +1054,80 @@ void ath9k_htc_apply_modparams(struct ath9k_htc_priv *priv)
 		ath9k_wmi_txpower(priv->wmi, param_txpower, &eff);
 }
 
+/* CUSTOM BUILD v4.3: unified one-shot health/knob snapshot. Read-only and
+ * cheap — uses cached bookkeeping only, no WMI round trips. */
+static ssize_t read_file_status(struct file *file, char __user *user_buf,
+				size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	struct ath_hw *ah = priv->ah;
+	struct wmi *wmi = priv->wmi;
+	char buf[768];
+	unsigned int len = 0;
+	unsigned long flags;
+	u16 tx_seq, last_seq, fail_cmd, fail_seq;
+	u32 timeouts, rsp_count;
+	int fail_errno;
+	unsigned long last_rsp;
+
+	len += sprintf(buf + len, "fw_version=%u.%u custom_build=v4.3\n",
+		       priv->fw_version_major, priv->fw_version_minor);
+
+	if (ah && ah->curchan && ah->curchan->chan)
+		len += sprintf(buf + len, "channel=%u freq=%uMHz\n",
+			       ah->curchan->channel,
+			       ah->curchan->chan->center_freq / 1000);
+	else
+		len += sprintf(buf + len, "channel=none\n");
+
+	spin_lock_irqsave(&wmi->wmi_lock, flags);
+	tx_seq = wmi->tx_seq_id;
+	last_seq = wmi->last_seq_id;
+	timeouts = wmi->cmd_timeouts;
+	fail_cmd = wmi->last_fail_cmd_id;
+	fail_seq = wmi->last_fail_seq;
+	fail_errno = wmi->last_fail_errno;
+	last_rsp = wmi->last_rsp_jiffies;
+	rsp_count = wmi->rsp_count;
+	spin_unlock_irqrestore(&wmi->wmi_lock, flags);
+
+	len += sprintf(buf + len,
+		       "wmi: tx_seq_id=%u last_seq_id=%u cmd_timeouts=%u rsp_count=%u\n",
+		       tx_seq, last_seq, timeouts, rsp_count);
+	if (fail_cmd)
+		len += sprintf(buf + len,
+			       "last_fail: cmd=0x%04x seq=%u errno=%d\n",
+			       fail_cmd, fail_seq, fail_errno);
+	else
+		len += sprintf(buf + len, "last_fail: none\n");
+	if (last_rsp)
+		len += sprintf(buf + len, "last_ok_rsp: %ums ago\n",
+			       jiffies_to_msecs(jiffies - last_rsp));
+
+	len += sprintf(buf + len,
+		       "custom_ping: count=%lu pong=%u last_ms=%lu\n",
+		       priv->debug.custom_ping_count,
+		       priv->debug.custom_ping_pong,
+		       priv->debug.custom_ping_ms);
+
+	len += sprintf(buf + len,
+		       "knobs: ack_timeout=%u override=%u baw=%u txpower=%u rc(step=%u fixed=%u)\n",
+		       priv->debug.ack_timeout,
+		       priv->debug.ack_timeout_override,
+		       priv->debug.baw_size, priv->debug.tx_power,
+		       priv->debug.rc_profile_step_dn,
+		       priv->debug.rc_fixed_rate);
+
+	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
+}
+
+static const struct file_operations fops_status = {
+	.read = read_file_status,
+	.open = simple_open,
+	.owner = THIS_MODULE,
+	.llseek = default_llseek,
+};
+
 static ssize_t read_file_chan_survey(struct file *file, char __user *user_buf,
 				     size_t count, loff_t *ppos)
 {
@@ -1930,6 +2004,8 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
 			    priv, &fops_custom_ping);
 	debugfs_create_file("wmi_diag", 0400, priv->debug.debugfs_phy,
 			    priv, &fops_wmi_diag);
+	debugfs_create_file("status", 0400, priv->debug.debugfs_phy,
+			    priv, &fops_status);
 	debugfs_create_file("rc_profile", 0600, priv->debug.debugfs_phy,
 			    priv, &fops_rc_profile);
 	debugfs_create_file("rc_tries", 0600, priv->debug.debugfs_phy,
