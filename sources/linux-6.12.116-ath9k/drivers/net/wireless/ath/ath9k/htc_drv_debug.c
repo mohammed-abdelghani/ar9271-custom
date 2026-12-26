@@ -947,13 +947,14 @@ static ssize_t read_file_ack_timeout(struct file *file, char __user *user_buf,
 	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
 }
 
+static int ath9k_htc_ack_timeout_apply(struct ath9k_htc_priv *priv, u32 us);
+
 static ssize_t write_file_ack_timeout(struct file *file,
 				      const char __user *user_buf,
 				      size_t count, loff_t *ppos)
 {
 	struct ath9k_htc_priv *priv = file->private_data;
 	unsigned long val;
-	u32 cur;
 	int ret;
 
 	ret = kstrtoul_from_user(user_buf, count, 0, &val);
@@ -965,21 +966,8 @@ static ssize_t write_file_ack_timeout(struct file *file,
 
 	/* CUSTOM BUILD v4.2: writing 0 clears the platform-write override so
 	 * host register writes follow mac80211 again. */
-	if (val == 0) {
-		priv->debug.ack_timeout_override = 0;
-		cancel_delayed_work_sync(&priv->ack_timeout_wq);
-		return count;
-	}
-
-	ret = ath9k_wmi_longdist(priv->wmi, (u32)val, &cur);
-	if (ret)
-		return ret;
-
-	priv->debug.ack_timeout = cur;
-	priv->debug.ack_timeout_override = cur;
-	mod_delayed_work(system_wq, &priv->ack_timeout_wq,
-			 msecs_to_jiffies(ACK_TIMEOUT_REASSERT_MS));
-	return count;
+	ret = ath9k_htc_ack_timeout_apply(priv, (u32)val);
+	return ret ? ret : count;
 }
 
 static const struct file_operations fops_ack_timeout = {
@@ -1006,6 +994,31 @@ static void ath9k_ack_timeout_reassert_work(struct work_struct *work)
 	ath9k_wmi_longdist(priv->wmi, ovr, &cur);
 	schedule_delayed_work(&priv->ack_timeout_wq,
 			      msecs_to_jiffies(ACK_TIMEOUT_REASSERT_MS));
+}
+
+/* CUSTOM BUILD v4.3: shared ack_timeout apply path — us=0 clears the
+ * override and stops the re-assert worker, us>0 writes via WMI, stores
+ * the override and (re)arms the worker. */
+static int ath9k_htc_ack_timeout_apply(struct ath9k_htc_priv *priv, u32 us)
+{
+	u32 cur;
+	int ret;
+
+	if (!us) {
+		priv->debug.ack_timeout_override = 0;
+		cancel_delayed_work_sync(&priv->ack_timeout_wq);
+		return 0;
+	}
+
+	ret = ath9k_wmi_longdist(priv->wmi, us, &cur);
+	if (ret)
+		return ret;
+
+	priv->debug.ack_timeout = cur;
+	priv->debug.ack_timeout_override = cur;
+	mod_delayed_work(system_wq, &priv->ack_timeout_wq,
+			 msecs_to_jiffies(ACK_TIMEOUT_REASSERT_MS));
+	return 0;
 }
 
 /* CUSTOM BUILD v4.3: module parameters that persist knob values across
@@ -1036,14 +1049,8 @@ void ath9k_htc_apply_modparams(struct ath9k_htc_priv *priv)
 	if (!priv->wmi)
 		return;
 
-	if (param_ack_timeout > 0 && param_ack_timeout <= 0x3FFF) {
-		if (!ath9k_wmi_longdist(priv->wmi, param_ack_timeout, &eff)) {
-			priv->debug.ack_timeout = eff;
-			priv->debug.ack_timeout_override = eff;
-			mod_delayed_work(system_wq, &priv->ack_timeout_wq,
-					 msecs_to_jiffies(ACK_TIMEOUT_REASSERT_MS));
-		}
-	}
+	if (param_ack_timeout > 0 && param_ack_timeout <= 0x3FFF)
+		ath9k_htc_ack_timeout_apply(priv, param_ack_timeout);
 	if (param_baw > 0)
 		ath9k_wmi_baw(priv->wmi, param_baw, &eff);
 	if (param_rc_profile >= 1 && param_rc_profile <= 2)
@@ -1053,6 +1060,93 @@ void ath9k_htc_apply_modparams(struct ath9k_htc_priv *priv)
 	if (param_txpower >= 0 && param_txpower <= 63)
 		ath9k_wmi_txpower(priv->wmi, param_txpower, &eff);
 }
+
+/* CUSTOM BUILD v4.3: named knob presets for field experiments.
+ *   longrange — long-distance links: big ACK timeout, max BAW, max TX
+ *               power, noisy-air RC profile.
+ *   noisy     — congested air: moderate ACK timeout, small BAW, noisy-air
+ *               RC profile.
+ *   clear     — drop the ack_timeout override only (other knobs keep
+ *               their current values). */
+static ssize_t read_file_profile(struct file *file, char __user *user_buf,
+				 size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	char buf[256];
+	unsigned int len;
+
+	len = sprintf(buf,
+		      "presets: longrange noisy clear\n"
+		      "current: ack_timeout=%u override=%u baw=%u txpower=%u "
+		      "rc(step=%u fixed=%u)\n",
+		      priv->debug.ack_timeout,
+		      priv->debug.ack_timeout_override,
+		      priv->debug.baw_size, priv->debug.tx_power,
+		      priv->debug.rc_profile_step_dn,
+		      priv->debug.rc_fixed_rate);
+	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
+}
+
+static ssize_t write_file_profile(struct file *file,
+				  const char __user *user_buf,
+				  size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	char buf[32];
+	u32 eff, eff_step, eff_fixed, eff_tries, eff_rates;
+	int ret;
+
+	if (count == 0 || count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, user_buf, count))
+		return -EFAULT;
+	buf[count] = '\0';
+	buf[strcspn(buf, "\n")] = '\0';
+
+	if (sysfs_streq(buf, "clear")) {
+		return ath9k_htc_ack_timeout_apply(priv, 0) ?: count;
+	}
+
+	if (sysfs_streq(buf, "longrange")) {
+		ret = ath9k_htc_ack_timeout_apply(priv, 300);
+		if (ret) return ret;
+		ath9k_wmi_baw(priv->wmi, 64, &eff);
+		priv->debug.baw_size = eff;
+		ath9k_wmi_txpower(priv->wmi, 63, &eff);
+		priv->debug.tx_power = eff;
+		ath9k_wmi_rc_profile_v3(priv->wmi, 2, 0xFE, 0, 0,
+					&eff_step, &eff_fixed, &eff_tries,
+					&eff_rates);
+		priv->debug.rc_profile_step_dn = eff_step;
+		priv->debug.rc_fixed_rate = eff_fixed;
+		priv->debug.rc_profile_count++;
+		return count;
+	}
+
+	if (sysfs_streq(buf, "noisy")) {
+		ret = ath9k_htc_ack_timeout_apply(priv, 100);
+		if (ret) return ret;
+		ath9k_wmi_baw(priv->wmi, 16, &eff);
+		priv->debug.baw_size = eff;
+		ath9k_wmi_rc_profile_v3(priv->wmi, 2, 0xFE, 0, 0,
+					&eff_step, &eff_fixed, &eff_tries,
+					&eff_rates);
+		priv->debug.rc_profile_step_dn = eff_step;
+		priv->debug.rc_fixed_rate = eff_fixed;
+		priv->debug.rc_profile_count++;
+		return count;
+	}
+
+	return -EINVAL;
+}
+
+static const struct file_operations fops_profile = {
+	.read = read_file_profile,
+	.write = write_file_profile,
+	.open = simple_open,
+	.owner = THIS_MODULE,
+	.llseek = default_llseek,
+};
 
 /* CUSTOM BUILD v4.3: unified one-shot health/knob snapshot. Read-only and
  * cheap — uses cached bookkeeping only, no WMI round trips. */
@@ -2006,6 +2100,8 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
 			    priv, &fops_wmi_diag);
 	debugfs_create_file("status", 0400, priv->debug.debugfs_phy,
 			    priv, &fops_status);
+	debugfs_create_file("profile", 0600, priv->debug.debugfs_phy,
+			    priv, &fops_profile);
 	debugfs_create_file("rc_profile", 0600, priv->debug.debugfs_phy,
 			    priv, &fops_rc_profile);
 	debugfs_create_file("rc_tries", 0600, priv->debug.debugfs_phy,
