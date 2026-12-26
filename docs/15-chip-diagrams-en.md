@@ -193,7 +193,7 @@ shrunk in firmware **and** driver together ([13](13-wmi-wedge-root-cause.md), fi
 ```mermaid
 flowchart TB
     subgraph M["target memory"]
-        ROM["ROM<br/>bootstrap · MAC register shadow<br/>(re-written by mac80211-induced wake —<br/>why ack_timeout 0x8014 cannot hold)"]
+        ROM["ROM<br/>bootstrap · MAC register shadow<br/>(re-written asynchronously on doze/wake —<br/>ack_timeout 0x8014 is re-asserted by the driver)"]
         subgraph IRAM["IRAM 39,744 B"]
             TXT[".text 35,467 B — 0x8A8B<br/>(46 WMI handlers + 13 features)"]
             MARGIN1["free ≈ 3,709 B"]
@@ -224,7 +224,7 @@ Binary: `htc_9271-1.dev.0.fw` = **51,144 bytes** (loaded with `use_dev_fw=1`, cu
 | RSSI histogram (64 bins) | firmware RX hook | `rssi_hist` | [8](08-firmware-resident-features.md) |
 | Radio-side MAC filter | firmware RX tasklet | `macfilter` | [8](08-firmware-resident-features.md) |
 | Block-ACK window (1-64) | firmware | `baw` | [9](09-firmware-v3-batch.md) |
-| ACK timeout (0x8014) | firmware reg-write | `ack_timeout` (does not hold — see [13](13-wmi-wedge-root-cause.md)) | [9](09-firmware-v3-batch.md) |
+| ACK timeout (0x8014) | firmware reg-write + driver re-assert | `ack_timeout` (holds — see [13](13-wmi-wedge-root-cause.md)) | [9](09-firmware-v3-batch.md) |
 | Channel NF survey | firmware + driver notify | `chan_survey` | [9](09-firmware-v3-batch.md) |
 | Mini-netflow (6 MACs) | firmware RX hook | `netflow` | [9](09-firmware-v3-batch.md) |
 | Auto-spectral on PHY-error burst | firmware | `auto_spectral` | [9](09-firmware-v3-batch.md) |

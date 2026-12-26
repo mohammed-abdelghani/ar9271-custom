@@ -192,7 +192,7 @@ sequenceDiagram
 ```mermaid
 flowchart TB
     subgraph M["ذاكرة الهدف"]
-        ROM["ROM<br/>الإقلاع · ظل سجلات MAC<br/>(يُعاد كتابته عند wake بفعل mac80211 —<br/>لهذا ack_timeout سجل 0x8014 لا يحتفظ)"]
+        ROM["ROM<br/>الإقلاع · ظل سجلات MAC<br/>(يُعاد كتابته بشكل غير متزامن عند doze/wake —<br/>ack_timeout سجل 0x8014 يعيد الدرايفر فرضه)"]
         subgraph IRAM["IRAM — 39,744 بايت"]
             TXT[".text = 35,467 بايت — 0x8A8B<br/>(46 معالج WMI + 13 ميزة)"]
             MARGIN1["حر ≈ 3,709 بايت"]
@@ -223,7 +223,7 @@ flowchart TB
 | هيستوجرام RSSI (64 bin) | خطاف RX بالفيرموير | `rssi_hist` | [8](08-firmware-resident-features.md) |
 | مرشح MAC في الراديو | RX tasklet بالفيرموير | `macfilter` | [8](08-firmware-resident-features.md) |
 | نافذة Block-ACK (1-64) | فيرموير | `baw` | [9](09-firmware-v3-batch.md) |
-| ACK timeout (0x8014) | كتابة ريجيستر بالفيرموير | `ack_timeout` (لا يحتفظ — انظر [13](13-wmi-wedge-root-cause.md)) | [9](09-firmware-v3-batch.md) |
+| ACK timeout (0x8014) | كتابة ريجيستر بالفيرموير + إعادة فرض من الدرايفر | `ack_timeout` (يحتفظ — انظر [13](13-wmi-wedge-root-cause.md)) | [9](09-firmware-v3-batch.md) |
 | مسح NF لكل قناة | فيرموير + إبلاغ الدرايفر | `chan_survey` | [9](09-firmware-v3-batch.md) |
 | Mini-netflow (6 MACs) | خطاف RX بالفيرموير | `netflow` | [9](09-firmware-v3-batch.md) |
 | Auto-spectral عند انفجار أخطاء PHY | فيرموير | `auto_spectral` | [9](09-firmware-v3-batch.md) |

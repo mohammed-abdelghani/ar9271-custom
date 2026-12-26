@@ -56,7 +56,7 @@
 - **صفر WMI timeouts** عبر الأقسام كلها (`cmd_timeouts=0->0` في كل health check)، القناة عاشت من الأول للآخر.
 - كل الأقسام 1–16 تستجيب بقيم حية: ping round trip ، rate_usage ، **rssi_hist (القاتل القديم) **، ani_auto ، macfilter add/verify/clear ، txpower=60 ، baw 32↔64 ، rc_profile 1↔2 ، **netflow **، **chan_survey **، auto_spectral on/off ، blackbox ، **firstep write→readback verified (2/2) **، **thermal cap 48 → effective 48 + uncapped **.
 - الـ FAIL الثلاثة المتعمدة (صدق لا تساهل):
-  1. **ack_timeout readback لا يحتفظ** (16111): الريجيستر 0x8014 على K2 تعيد mac80211 كتابته عند كل channel config، وROM يعيد ظل ريجسترات MAC عبر sleep/wake. مسار WMI نفسه مثبت (blackbox يسجل القيمة المستلمة). **غير محسوم من طرف إلى طرف — مؤجل.**
+  1. **ack_timeout readback — محسوم في v4.2**: كان الريجيستر 0x8014 يُعاد كتابته من mac80211 عند كل channel config ومن ROM عبر doze/wake، فترجع القراءة 16111 خلال ~1s في الحالة غير المرتبطة. التشخيص بـ trace أثبت أن كل كتابات الـ host تصل WMI بنجاح (`ovr=200`) لكن كاتباً غير متزامن على جهة الـ target يعيد القيمة. الإصلاح ثلاثي: substitution في كل مسارات reg_write/reg_rmw، و`delayed_work` يعيد فرض القيمة عبر `ath9k_wmi_longdist` كل 500ms ما دام الـ override مفعّلاً، وself-heal في مسار القراءة. النتيجة: **53 PASS / 0 FAIL**.
   2. **nf غير منطقية (-236) على راديو idle غير مرتبط**: قيمة حقيقية من الريجيستر لكن NF غير معاير بدون beacon sampling. عند الارتباط القيمة حقيقية (-43 dBm مُثبتة). السكربت يرفض عرضها كقياس.
 
 ## 4. اكتشافات جانبية مهمة (مثبتة أثناء الجلسة)
@@ -71,7 +71,7 @@
 
 | البند | الحالة |
 |---|---|
-| **ack_timeout من طرف إلى طرف** | مسار WMI + blackbox لكن 0x8014 لا يحتفظ بقيمة الـ host (mac80211/ROM يعيدون الكتابة). يحتاج قرار تصميم: إما تعطيل إعادة الكتابة في مسار host reset، أو جعل الـ knob يقرأ/يكتب عبر مسار fw خاص |
+| ~~**ack_timeout من طرف إلى طرف**~~ | **محسوم v4.2**: لا يمكن منع كاتب الـ ROM غير المتزامن، فالحل re-assert — substitution على مسارات الكتابة + worker يعيد الفرض كل 500ms + self-heal عند القراءة. `test-all.sh` صار 53 PASS / 0 FAIL |
 | **nf على راديو idle** | قيم حقيقية لكن غير معايرة بدون beacon sampling — مقبول توثيقياً؛ القيمة الحقيقية تظهر عند الارتباط |
 | **رسائل timeout في dmesg** | تحتاج `-DCONFIG_ATH_DEBUG` في الكيرنل/الـ kbuild (اختياري) |
 | **thermal avg_rssi** | يبقى 0 مع hooks=0 (العينات من RX hook المعطل بالعزل) — القيمة تعمل عند hooks=1 لكن عودتها معلقة على حسم استقرارها (docs/12) |
