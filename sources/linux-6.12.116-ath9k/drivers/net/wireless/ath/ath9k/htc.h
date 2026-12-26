@@ -693,9 +693,13 @@ int ath9k_htc_resume(struct htc_target *htc_handle);
 #ifdef CONFIG_ATH9K_HTC_DEBUGFS
 int ath9k_htc_init_debug(struct ath_hw *ah);
 void ath9k_htc_deinit_debug(struct ath9k_htc_priv *priv);
+void ath9k_htc_apply_modparams(struct ath9k_htc_priv *priv);
 #else
 static inline int ath9k_htc_init_debug(struct ath_hw *ah) { return 0; };
 static inline void ath9k_htc_deinit_debug(struct ath9k_htc_priv *priv)
+{
+}
+static inline void ath9k_htc_apply_modparams(struct ath9k_htc_priv *priv)
 {
 }
 #endif /* CONFIG_ATH9K_HTC_DEBUGFS */

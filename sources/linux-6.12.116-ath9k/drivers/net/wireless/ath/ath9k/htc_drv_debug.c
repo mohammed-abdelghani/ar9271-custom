@@ -1008,6 +1008,52 @@ static void ath9k_ack_timeout_reassert_work(struct work_struct *work)
 			      msecs_to_jiffies(ACK_TIMEOUT_REASSERT_MS));
 }
 
+/* CUSTOM BUILD v4.3: module parameters that persist knob values across
+ * module reloads (insmod/modprobe options or /etc/modprobe.d). -1 (the
+ * default) leaves each knob at its firmware default. Applied once after
+ * probe via ath9k_htc_apply_modparams(). */
+static int param_ack_timeout = -1;
+module_param_named(ack_timeout, param_ack_timeout, int, 0444);
+MODULE_PARM_DESC(ack_timeout,
+		 "Initial long-distance ACK timeout in us (1..0x3FFF)");
+
+static int param_baw = -1;
+module_param_named(baw, param_baw, int, 0444);
+MODULE_PARM_DESC(baw, "Initial Block-ACK window size (1..64)");
+
+static int param_rc_profile = -1;
+module_param_named(rc_profile, param_rc_profile, int, 0444);
+MODULE_PARM_DESC(rc_profile, "Initial RC profile (1=clean-air, 2=noisy-air)");
+
+static int param_txpower = -1;
+module_param_named(txpower, param_txpower, int, 0444);
+MODULE_PARM_DESC(txpower, "Initial TX power index (0..63)");
+
+void ath9k_htc_apply_modparams(struct ath9k_htc_priv *priv)
+{
+	u32 eff_step, eff_fixed, eff_tries, eff_rates, eff;
+
+	if (!priv->wmi)
+		return;
+
+	if (param_ack_timeout > 0 && param_ack_timeout <= 0x3FFF) {
+		if (!ath9k_wmi_longdist(priv->wmi, param_ack_timeout, &eff)) {
+			priv->debug.ack_timeout = eff;
+			priv->debug.ack_timeout_override = eff;
+			mod_delayed_work(system_wq, &priv->ack_timeout_wq,
+					 msecs_to_jiffies(ACK_TIMEOUT_REASSERT_MS));
+		}
+	}
+	if (param_baw > 0)
+		ath9k_wmi_baw(priv->wmi, param_baw, &eff);
+	if (param_rc_profile >= 1 && param_rc_profile <= 2)
+		ath9k_wmi_rc_profile_v3(priv->wmi, param_rc_profile, 0xFE,
+					0, 0, &eff_step, &eff_fixed,
+					&eff_tries, &eff_rates);
+	if (param_txpower >= 0 && param_txpower <= 63)
+		ath9k_wmi_txpower(priv->wmi, param_txpower, &eff);
+}
+
 static ssize_t read_file_chan_survey(struct file *file, char __user *user_buf,
 				     size_t count, loff_t *ppos)
 {

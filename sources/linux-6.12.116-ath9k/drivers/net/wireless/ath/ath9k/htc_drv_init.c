@@ -917,6 +917,10 @@ static int ath9k_init_device(struct ath9k_htc_priv *priv,
 		goto err_world;
 	}
 
+	/* CUSTOM BUILD v4.3: apply module-parameter knob overrides now that
+	 * the WMI path is up. */
+	ath9k_htc_apply_modparams(priv);
+
 	ath_dbg(common, CONFIG,
 		"WMI:%d, BCN:%d, CAB:%d, UAPSD:%d, MGMT:%d, BE:%d, BK:%d, VI:%d, VO:%d\n",
 		priv->wmi_cmd_ep,
