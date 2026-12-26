@@ -27,6 +27,7 @@ thematic record of the whole engineering effort: what was built, how it was debu
 | 14 | [14-stability-pass-final-20261115.md](14-stability-pass-final-20261115.md) | EN | Final stability pass — changes table, measurements, soak, revert instructions |
 | 15 | [15-chip-diagrams-en.md](15-chip-diagrams-en.md) | EN | AR9271 chip diagrams (Mermaid): SoC blocks, USB endpoint map, TX/RX paths, WMI flow, memory map |
 | 16 | [16-chip-diagrams-ar.md](16-chip-diagrams-ar.md) | AR | نفس المخططات بالعربية |
+| 17 | [17-wmi-usb-engineering-case-study.md](17-wmi-usb-engineering-case-study.md) | AR | دراسة حالة متكاملة لمشكلة WMI/USB: الأعراض، منهجية الاكتشاف، السبب الجذري، الحل، واختبار منع التكرار |
 | — | `test-final-20261115.log` *(raw log — not distributed)* | — | Final suite result is recorded in [14](14-stability-pass-final-20261115.md) |
 
 > **Numbering note:** no `05` exists — that document was consolidated into `06` early in the project.
@@ -57,5 +58,6 @@ thematic record of the whole engineering effort: what was built, how it was debu
 3. [07 → 08 → 09](07-feature-port-roadmap.md) — feature batches v1 → v2 → v3
 4. [10 → 13](10-debug-session-log.md) — the debugging story: 4 failure classes → 64-byte WMI wedge root cause
 5. [12 → 14](12-thermal-batch.md) — thermal management + final stability pass with measurements
+6. [17](17-wmi-usb-engineering-case-study.md) — integrated case study: problem → discovery → fix → regression prevention
 
-Last updated: 2026-11-15
+Last updated: 2026-12-26

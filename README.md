@@ -57,7 +57,8 @@ flowchart LR
 │   ├── 01…04   hardware · stock driver/firmware · device status · usage
 │   ├── 06…09   custom build pipeline · feature roadmap · firmware batches v2/v3
 │   ├── 10…14   debug log · host tuning · thermal batch · WMI-wedge root cause · final stability pass
-│   └── 15…16   AR9271 chip diagrams (EN / AR, Mermaid)
+│   ├── 15…16   AR9271 chip diagrams (EN / AR, Mermaid)
+│   └── 17      WMI/USB engineering case study (AR)
 ├── patches/                      ← the delta vs upstream, as plain diffs (for applying to pristine trees)
 │   ├── ath9k-driver-v6.12.116-custom.patch        driver mods incl. v4.1 (ATH_DEBUG + NF mask fix)
 │   └── open-ath9k-htc-firmware-custom.patch       firmware mods: 13 features + 64B-wedge fixes
@@ -231,6 +232,7 @@ regulatory limits — the docs deliberately treat power above the calibrated def
 | [docs/06](docs/06-advanced-firmware-driver-mods.md) → [09](docs/09-firmware-v3-batch.md) | بناء مخصص من السورس + دفعات الميزات (v1 → v2 → v3) |
 | [docs/13](docs/13-wmi-wedge-root-cause.md) | السبب الجذري المحسوم بالدليل: حزم WMI بطول 64 بايت-تماماً تعلق متحكم USB |
 | [docs/14](docs/14-stability-pass-final-20261115.md) | جولة الاستقرار النهائية: جدول تغييرات، قياسات، تعليمات تراجع دقيقة |
+| [docs/17](docs/17-wmi-usb-engineering-case-study.md) | دراسة حالة متكاملة: المشكلة، الاكتشاف، الحل، واختبار منع التكرار |
 
 ## إخلاء المسؤولية والسلامة
 
