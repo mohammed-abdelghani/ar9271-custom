@@ -1148,6 +1148,56 @@ static const struct file_operations fops_profile = {
 	.llseek = default_llseek,
 };
 
+/* CUSTOM BUILD v4.3: raw EEPROM/SEEPROM dump through the nvram read path
+ * (each 16-bit word costs WMI register reads on HTC, so the text dump is
+ * built once and cached). Failed words print as "----". */
+static ssize_t read_file_eeprom(struct file *file, char __user *user_buf,
+				size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	struct ath_common *common = ath9k_hw_common(priv->ah);
+	unsigned int words_n = sizeof(struct ar5416_eeprom_4k) / sizeof(u16);
+	char *buf;
+	unsigned int len, i;
+	int j;
+
+	mutex_lock(&priv->debug.eep_mutex);
+	if (!priv->debug.eep_dump) {
+		buf = kmalloc(words_n * 8 + 128, GFP_KERNEL);
+		if (!buf) {
+			mutex_unlock(&priv->debug.eep_mutex);
+			return -ENOMEM;
+		}
+		len = sprintf(buf, "eeprom words 0..%u (SEEPROM base 0x2000)\n",
+			      words_n - 1);
+		for (i = 0; i < words_n; i += 8) {
+			len += sprintf(buf + len, "%04x:", i);
+			for (j = 0; j < 8 && i + j < words_n; j++) {
+				u16 w = 0;
+				if (common->bus_ops->eeprom_read(common, i + j, &w))
+					len += sprintf(buf + len, " %04x", w);
+				else
+					len += sprintf(buf + len, " ----");
+			}
+			len += sprintf(buf + len, "\n");
+		}
+		priv->debug.eep_dump = buf;
+		priv->debug.eep_dump_len = len;
+	}
+	len = priv->debug.eep_dump_len;
+	buf = priv->debug.eep_dump;
+	mutex_unlock(&priv->debug.eep_mutex);
+
+	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
+}
+
+static const struct file_operations fops_eeprom = {
+	.read = read_file_eeprom,
+	.open = simple_open,
+	.owner = THIS_MODULE,
+	.llseek = default_llseek,
+};
+
 /* CUSTOM BUILD v4.3: unified one-shot health/knob snapshot. Read-only and
  * cheap — uses cached bookkeeping only, no WMI round trips. */
 static ssize_t read_file_status(struct file *file, char __user *user_buf,
@@ -2059,6 +2109,8 @@ void ath9k_htc_get_et_stats(struct ieee80211_hw *hw,
 void ath9k_htc_deinit_debug(struct ath9k_htc_priv *priv)
 {
 	cancel_delayed_work_sync(&priv->ack_timeout_wq);
+	kfree(priv->debug.eep_dump);
+	mutex_destroy(&priv->debug.eep_mutex);
 	ath9k_cmn_spectral_deinit_debug(&priv->spec_priv);
 }
 
@@ -2068,6 +2120,7 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
 	struct ath9k_htc_priv *priv = common->priv;
 
 	INIT_DELAYED_WORK(&priv->ack_timeout_wq, ath9k_ack_timeout_reassert_work);
+	mutex_init(&priv->debug.eep_mutex);
 
 	priv->debug.debugfs_phy = debugfs_create_dir(KBUILD_MODNAME,
 					     priv->hw->wiphy->debugfsdir);
@@ -2102,6 +2155,8 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
 			    priv, &fops_status);
 	debugfs_create_file("profile", 0600, priv->debug.debugfs_phy,
 			    priv, &fops_profile);
+	debugfs_create_file("eeprom", 0400, priv->debug.debugfs_phy,
+			    priv, &fops_eeprom);
 	debugfs_create_file("rc_profile", 0600, priv->debug.debugfs_phy,
 			    priv, &fops_rc_profile);
 	debugfs_create_file("rc_tries", 0600, priv->debug.debugfs_phy,

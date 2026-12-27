@@ -414,6 +414,10 @@ struct ath9k_debug {
 	u32 spec_auto, spec_threshold, spec_active;
 	u8 bb_head, bb_count, bb_page;
 	u32 bb_ent[WMI_CUSTOM_BB_PER_PG];
+	/* CUSTOM BUILD v4.3: cached raw EEPROM/SEEPROM hex dump */
+	char *eep_dump;
+	unsigned int eep_dump_len;
+	struct mutex eep_mutex;
 };
 
 void ath9k_htc_get_et_strings(struct ieee80211_hw *hw,
