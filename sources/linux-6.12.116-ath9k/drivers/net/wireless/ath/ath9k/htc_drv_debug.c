@@ -1650,6 +1650,47 @@ static const struct file_operations fops_airtime = {
 	.llseek = default_llseek,
 };
 
+/* CUSTOM BUILD v4.3: manual LED pattern control. Write one of
+ * auto|off|on|slow|fast|double; 'auto' hands the GPIO back to the
+ * mac80211 LED trigger. */
+static ssize_t read_file_led(struct file *file, char __user *user_buf,
+			     size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	char buf[96];
+	unsigned int len;
+
+	len = sprintf(buf, "patterns: auto off on slow fast double\ncurrent: %s\n",
+		      ath9k_htc_led_pattern_name(priv));
+	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
+}
+
+static ssize_t write_file_led(struct file *file, const char __user *user_buf,
+			      size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	char buf[24];
+	int ret;
+
+	if (count == 0 || count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, user_buf, count))
+		return -EFAULT;
+	buf[count] = '\0';
+	buf[strcspn(buf, "\n")] = '\0';
+
+	ret = ath9k_htc_led_pattern(priv, buf);
+	return ret ? ret : count;
+}
+
+static const struct file_operations fops_led = {
+	.read = read_file_led,
+	.write = write_file_led,
+	.open = simple_open,
+	.owner = THIS_MODULE,
+	.llseek = default_llseek,
+};
+
 static ssize_t read_file_nf(struct file *file, char __user *user_buf,
 			    size_t count, loff_t *ppos)
 {
@@ -2216,6 +2257,8 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
 			    priv, &fops_eeprom);
 	debugfs_create_file("airtime", 0400, priv->debug.debugfs_phy,
 			    priv, &fops_airtime);
+	debugfs_create_file("led", 0600, priv->debug.debugfs_phy,
+			    priv, &fops_led);
 	debugfs_create_file("rc_profile", 0600, priv->debug.debugfs_phy,
 			    priv, &fops_rc_profile);
 	debugfs_create_file("rc_tries", 0600, priv->debug.debugfs_phy,

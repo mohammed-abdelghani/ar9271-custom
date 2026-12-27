@@ -578,6 +578,10 @@ struct ath9k_htc_priv {
 	char led_name[32];
 	struct led_classdev led_cdev;
 	struct work_struct led_work;
+	/* CUSTOM BUILD v4.3: manual LED pattern engine (debugfs 'led') */
+	struct delayed_work led_pattern_work;
+	u32 led_pattern;
+	u32 led_phase;
 #endif
 
 	int cabq;
@@ -671,6 +675,8 @@ void ath9k_configure_leds(struct ath9k_htc_priv *priv);
 void ath9k_init_leds(struct ath9k_htc_priv *priv);
 void ath9k_deinit_leds(struct ath9k_htc_priv *priv);
 void ath9k_led_work(struct work_struct *work);
+int ath9k_htc_led_pattern(struct ath9k_htc_priv *priv, const char *name);
+const char *ath9k_htc_led_pattern_name(struct ath9k_htc_priv *priv);
 #else
 static inline void ath9k_configure_leds(struct ath9k_htc_priv *priv)
 {
@@ -686,6 +692,18 @@ static inline void ath9k_deinit_leds(struct ath9k_htc_priv *priv)
 
 static inline void ath9k_led_work(struct work_struct *work)
 {
+}
+
+static inline int ath9k_htc_led_pattern(struct ath9k_htc_priv *priv,
+					const char *name)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline const char *ath9k_htc_led_pattern_name(
+		struct ath9k_htc_priv *priv)
+{
+	return "unsupported";
 }
 #endif
 

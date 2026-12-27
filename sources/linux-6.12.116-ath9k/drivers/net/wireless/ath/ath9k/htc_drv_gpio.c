@@ -223,11 +223,104 @@ void ath9k_htc_init_btcoex(struct ath9k_htc_priv *priv, char *product)
 /*******/
 
 #ifdef CONFIG_MAC80211_LEDS
+/* CUSTOM BUILD v4.3: manual LED patterns via debugfs 'led'. Pattern 0
+ * (AUTO) hands the GPIO back to the mac80211 LED trigger; the others are
+ * driven by led_pattern_work and take precedence over brightness updates. */
+#define LED_PAT_AUTO   0
+#define LED_PAT_OFF    1
+#define LED_PAT_ON     2
+#define LED_PAT_SLOW   3
+#define LED_PAT_FAST   4
+#define LED_PAT_DOUBLE 5
+#define LED_PAT_MAX    6
+
+struct led_pat_step {
+	u8 on;
+	u16 ms;
+};
+
+static const struct led_pat_step led_pat_steps[LED_PAT_MAX][8] = {
+	{ {0, 0} },                              /* AUTO: unused */
+	{ {0, 0} },                              /* OFF: static */
+	{ {1, 0} },                              /* ON: static */
+	{ {1, 500}, {0, 500} },                  /* SLOW blink ~1Hz */
+	{ {1, 125}, {0, 125} },                  /* FAST blink ~4Hz */
+	{ {1, 100}, {0, 100}, {1, 100}, {0, 300} }, /* DOUBLE blink */
+};
+
+static const char * const led_pat_names[LED_PAT_MAX] = {
+	"auto", "off", "on", "slow", "fast", "double",
+};
+
+static void ath9k_led_pattern_apply(struct ath9k_htc_priv *priv, u32 pat)
+{
+	priv->led_pattern = pat;
+	priv->led_phase = 0;
+
+	if (pat == LED_PAT_AUTO) {
+		/* hand control back to the mac80211 trigger path */
+		ieee80211_queue_work(priv->hw, &priv->led_work);
+		return;
+	}
+
+	cancel_delayed_work_sync(&priv->led_pattern_work);
+	if (pat == LED_PAT_OFF || pat == LED_PAT_ON) {
+		ath9k_hw_set_gpio(priv->ah, priv->ah->led_pin,
+				  pat == LED_PAT_OFF);
+		return;
+	}
+	ieee80211_queue_delayed_work(priv->hw, &priv->led_pattern_work, 0);
+}
+
+static void ath9k_led_pattern_work_fn(struct work_struct *work)
+{
+	struct ath9k_htc_priv *priv =
+		container_of(work, struct ath9k_htc_priv, led_pattern_work.work);
+	const struct led_pat_step *steps = led_pat_steps[priv->led_pattern];
+	u32 n = 0, i;
+	struct led_pat_step st;
+
+	for (i = 0; i < ARRAY_SIZE(led_pat_steps[0]); i++)
+		if (steps[i].ms)
+			n++;
+	if (!n)
+		return;
+
+	st = steps[priv->led_phase % n];
+	priv->led_phase++;
+	ath9k_hw_set_gpio(priv->ah, priv->ah->led_pin, !st.on);
+	ieee80211_queue_delayed_work(priv->hw, &priv->led_pattern_work,
+				     msecs_to_jiffies(st.ms));
+}
+
+int ath9k_htc_led_pattern(struct ath9k_htc_priv *priv, const char *name)
+{
+	u32 i;
+
+	for (i = 0; i < LED_PAT_MAX; i++)
+		if (sysfs_streq(name, led_pat_names[i])) {
+			ath9k_led_pattern_apply(priv, i);
+			return 0;
+		}
+	return -EINVAL;
+}
+
+const char *ath9k_htc_led_pattern_name(struct ath9k_htc_priv *priv)
+{
+	if (priv->led_pattern >= LED_PAT_MAX)
+		return "auto";
+	return led_pat_names[priv->led_pattern];
+}
+
 void ath9k_led_work(struct work_struct *work)
 {
 	struct ath9k_htc_priv *priv = container_of(work,
 						   struct ath9k_htc_priv,
 						   led_work);
+
+	/* a manual pattern owns the GPIO while active */
+	if (priv->led_pattern != LED_PAT_AUTO)
+		return;
 
 	ath9k_hw_set_gpio(priv->ah, priv->ah->led_pin,
 			  (priv->brightness == LED_OFF));
@@ -250,6 +343,7 @@ void ath9k_deinit_leds(struct ath9k_htc_priv *priv)
 	if (!priv->led_registered)
 		return;
 
+	cancel_delayed_work_sync(&priv->led_pattern_work);
 	ath9k_led_brightness(&priv->led_cdev, LED_OFF);
 	led_classdev_unregister(&priv->led_cdev);
 	cancel_work_sync(&priv->led_work);
@@ -297,6 +391,8 @@ void ath9k_init_leds(struct ath9k_htc_priv *priv)
 		return;
 
 	INIT_WORK(&priv->led_work, ath9k_led_work);
+	INIT_DELAYED_WORK(&priv->led_pattern_work, ath9k_led_pattern_work_fn);
+	priv->led_pattern = LED_PAT_AUTO;
 	priv->led_registered = true;
 
 	return;
