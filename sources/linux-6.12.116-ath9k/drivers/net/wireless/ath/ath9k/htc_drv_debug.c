@@ -1593,6 +1593,63 @@ static int dbg_reg_rmw_verify(struct ath9k_htc_priv *priv, u32 reg,
 	return -EIO;
 }
 
+/* CUSTOM BUILD v4.3: CCA/airtime busy sampling via the MAC cycle counters
+ * (AR_MIBC freeze + AR_CCCNT/AR_RCCNT/AR_RFCNT/AR_TFCNT — the same
+ * registers ath_hw_cycle_counters_update() uses for survey). Each read
+ * freezes, snapshots, clears and unfreezes, so it reports the window
+ * since the previous read; cumulative totals live in priv->debug. */
+static ssize_t read_file_airtime(struct file *file, char __user *user_buf,
+				 size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	char buf[384];
+	unsigned int len;
+	u32 cyc = 0, busy = 0, rx = 0, tx = 0;
+	int ret = 0, r;
+
+	r = dbg_reg_write(priv, AR_MIBC, AR_MIBC_FMC);
+	if (r) ret = r;
+	r = dbg_reg_read(priv, AR_CCCNT, &cyc);  if (r && !ret) ret = r;
+	r = dbg_reg_read(priv, AR_RCCNT, &busy); if (r && !ret) ret = r;
+	r = dbg_reg_read(priv, AR_RFCNT, &rx);   if (r && !ret) ret = r;
+	r = dbg_reg_read(priv, AR_TFCNT, &tx);   if (r && !ret) ret = r;
+
+	/* clear window counters (best effort even after a read failure) */
+	dbg_reg_write(priv, AR_CCCNT, 0);
+	dbg_reg_write(priv, AR_RCCNT, 0);
+	dbg_reg_write(priv, AR_RFCNT, 0);
+	dbg_reg_write(priv, AR_TFCNT, 0);
+	dbg_reg_write(priv, AR_MIBC, 0);
+
+	if (ret)
+		return ret;
+
+	priv->debug.cc_cycles += cyc;
+	priv->debug.cc_busy += busy;
+	priv->debug.cc_rx += rx;
+	priv->debug.cc_tx += tx;
+
+	len = sprintf(buf,
+		      "airtime window: busy=%u%% rx_frames=%u tx_frames=%u cycles=%u\n",
+		      cyc ? busy * 100 / cyc : 0, rx, tx, cyc);
+	len += sprintf(buf + len,
+		       "totals: busy=%llu%% rx=%llu tx=%llu cycles=%llu\n",
+		       priv->debug.cc_cycles ?
+		       (unsigned long long)(priv->debug.cc_busy * 100 /
+					     priv->debug.cc_cycles) : 0,
+		       (unsigned long long)priv->debug.cc_rx,
+		       (unsigned long long)priv->debug.cc_tx,
+		       (unsigned long long)priv->debug.cc_cycles);
+	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
+}
+
+static const struct file_operations fops_airtime = {
+	.read = read_file_airtime,
+	.open = simple_open,
+	.owner = THIS_MODULE,
+	.llseek = default_llseek,
+};
+
 static ssize_t read_file_nf(struct file *file, char __user *user_buf,
 			    size_t count, loff_t *ppos)
 {
@@ -2157,6 +2214,8 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
 			    priv, &fops_profile);
 	debugfs_create_file("eeprom", 0400, priv->debug.debugfs_phy,
 			    priv, &fops_eeprom);
+	debugfs_create_file("airtime", 0400, priv->debug.debugfs_phy,
+			    priv, &fops_airtime);
 	debugfs_create_file("rc_profile", 0600, priv->debug.debugfs_phy,
 			    priv, &fops_rc_profile);
 	debugfs_create_file("rc_tries", 0600, priv->debug.debugfs_phy,

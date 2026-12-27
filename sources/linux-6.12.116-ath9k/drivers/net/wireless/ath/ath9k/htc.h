@@ -418,6 +418,8 @@ struct ath9k_debug {
 	char *eep_dump;
 	unsigned int eep_dump_len;
 	struct mutex eep_mutex;
+	/* CUSTOM BUILD v4.3: cumulative MAC cycle-counter totals (airtime) */
+	u64 cc_cycles, cc_busy, cc_rx, cc_tx;
 };
 
 void ath9k_htc_get_et_strings(struct ieee80211_hw *hw,
