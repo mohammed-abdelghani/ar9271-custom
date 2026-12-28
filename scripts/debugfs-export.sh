@@ -101,7 +101,6 @@ emit_json() {
 	printf '}\n'
 }
 
-CSV_INIT=0
 while :; do
 	DUMP=$(sample)
 	if [ -n "$CSV" ]; then
