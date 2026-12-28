@@ -268,6 +268,7 @@ enum wmi_cmd_id {
 	WMI_CUSTOM_LINKDIAG_CMDID,
 	WMI_CUSTOM_BEACON_CMDID,
 	WMI_CUSTOM_RATEHIST_CMDID,
+	WMI_CUSTOM_AUTOLD_CMDID,
 };
 
 enum wmi_event_id {
@@ -388,6 +389,23 @@ struct wmi_custom_ratehist_rsp {
 	__be16 err[WMI_CUSTOM_RATEHIST_PAGE];
 } __packed;
 
+/* CUSTOM BUILD v4.3: auto-longdist adaptive ACK timeout (must match
+ * firmware wmi.h). enable: 0 = query, 1 = arm, 2 = disarm+restore. */
+struct wmi_custom_autold_cmd {
+	__be32 enable;
+	__be32 rssi_lo;
+	__be32 rssi_hi;
+	__be32 ack_weak;
+} __packed;
+
+struct wmi_custom_autold_rsp {
+	__be32 enable;
+	__be32 cur;
+	__be32 saved;
+	__be32 avg_rssi;
+	__be32 state;
+} __packed;
+
 struct wmi *ath9k_init_wmi(struct ath9k_htc_priv *priv);
 int ath9k_wmi_connect(struct htc_target *htc, struct wmi *wmi,
 		      enum htc_endpoint_id *wmi_ctrl_epid);
@@ -431,6 +449,9 @@ int ath9k_wmi_beacon(struct wmi *wmi, u32 reset,
 int ath9k_wmi_ratehist(struct wmi *wmi, u32 page, u32 reset,
 		       u16 att[WMI_CUSTOM_RATEHIST_PAGE],
 		       u16 err[WMI_CUSTOM_RATEHIST_PAGE]);
+int ath9k_wmi_autold(struct wmi *wmi, u32 enable, u32 rssi_lo,
+		     u32 rssi_hi, u32 ack_weak,
+		     struct wmi_custom_autold_rsp *out);
 void ath9k_wmi_event_tasklet(struct tasklet_struct *t);
 void ath9k_fatal_work(struct work_struct *work);
 void ath9k_wmi_event_drain(struct ath9k_htc_priv *priv);

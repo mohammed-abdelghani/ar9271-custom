@@ -1459,7 +1459,7 @@ static ssize_t read_file_blackbox(struct file *file, char __user *user_buf,
 	 * displayed as "spectral", "spec-enable" as "baw", "ack-to" as "?"). */
 	static const char * const names[] = { "(type-0)", "ani-step",
 		"wd-strike", "freq-note", "spectral", "th-cap",
-		"spec-enable", "baw", "ack-to", "bmiss" };
+		"spec-enable", "baw", "ack-to", "bmiss", "auto-ld" };
 
 	len += sprintf(buf + len,
 		       "black box (page %u of 4, head=%u count=%u)\n",
@@ -1681,6 +1681,79 @@ static ssize_t write_file_ratehist(struct file *file,
 static const struct file_operations fops_ratehist = {
 	.read = read_file_ratehist,
 	.write = write_file_ratehist,
+	.open = simple_open,
+	.owner = THIS_MODULE,
+	.llseek = default_llseek,
+};
+
+/* CUSTOM BUILD v4.3: auto-longdist adaptive ACK timeout. The firmware
+ * governor watches window-average RSSI and raises the AR_TIME_OUT ACK
+ * field while the link is weak, restoring the armed-time value on
+ * recovery. Write "on [rssi_lo rssi_hi ack_weak]" to arm (defaults
+ * 30/40/200), "off" to disarm and restore. */
+static ssize_t read_file_autold(struct file *file, char __user *user_buf,
+				size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	struct wmi_custom_autold_rsp rsp;
+	char buf[256];
+	unsigned int len = 0;
+	int ret;
+
+	ret = ath9k_wmi_autold(priv->wmi, 0, 0, 0, 0, &rsp);
+	if (ret)
+		return ret;
+
+	len += sprintf(buf + len,
+		       "auto-longdist adaptive ACK timeout\n");
+	len += sprintf(buf + len, "enable=%u cur=%u saved=%u\n",
+		       rsp.enable, rsp.cur, rsp.saved);
+	len += sprintf(buf + len, "avg_rssi=%u state=%u (0=normal 1=weak)\n",
+		       rsp.avg_rssi, rsp.state);
+	len += sprintf(buf + len,
+		       "(write 'on [rssi_lo rssi_hi ack_weak]' or 'off')\n");
+
+	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
+}
+
+static ssize_t write_file_autold(struct file *file,
+				 const char __user *user_buf,
+				 size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	char kbuf[64];
+	u32 enable = 0, lo = 0, hi = 0, weak = 0;
+	struct wmi_custom_autold_rsp rsp;
+	int ret;
+
+	if (count > sizeof(kbuf) - 1)
+		return -EINVAL;
+	if (copy_from_user(kbuf, user_buf, count))
+		return -EFAULT;
+	kbuf[count] = '\0';
+
+	if (!strncmp(kbuf, "on", 2) &&
+	    (kbuf[2] == '\0' || kbuf[2] == ' ' || kbuf[2] == '\n')) {
+		(void)sscanf(kbuf + 2, "%u %u %u", &lo, &hi, &weak);
+		enable = 1;
+	} else if (!strncmp(kbuf, "off", 3)) {
+		enable = 2;
+	} else {
+		return -EINVAL;
+	}
+	if (lo > 0xFF || hi > 0xFF || (weak && (weak < 1 || weak > 0x3FFF)))
+		return -EINVAL;
+
+	ret = ath9k_wmi_autold(priv->wmi, enable, lo, hi, weak, &rsp);
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations fops_autold = {
+	.read = read_file_autold,
+	.write = write_file_autold,
 	.open = simple_open,
 	.owner = THIS_MODULE,
 	.llseek = default_llseek,
@@ -2473,6 +2546,8 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
 			    priv, &fops_beacon);
 	debugfs_create_file("ratehist", 0600, priv->debug.debugfs_phy,
 			    priv, &fops_ratehist);
+	debugfs_create_file("autold", 0600, priv->debug.debugfs_phy,
+			    priv, &fops_autold);
 
 	ath9k_cmn_debug_base_eeprom(priv->debug.debugfs_phy, priv->ah);
 	ath9k_cmn_debug_modal_eeprom(priv->debug.debugfs_phy, priv->ah);

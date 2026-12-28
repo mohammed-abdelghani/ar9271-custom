@@ -183,6 +183,7 @@ typedef enum {
     WMI_CUSTOM_LINKDIAG_CMDID,
     WMI_CUSTOM_BEACON_CMDID,
     WMI_CUSTOM_RATEHIST_CMDID,
+    WMI_CUSTOM_AUTOLD_CMDID,
 } WMI_COMMAND_ID;
 
 /*
@@ -402,6 +403,30 @@ typedef PREPACK struct {
     A_UINT16 att[WMI_CUSTOM_RATEHIST_PAGE];   /* frames completed at rate */
     A_UINT16 err[WMI_CUSTOM_RATEHIST_PAGE];   /* of those, retried/failed */
 } POSTPACK WMI_CUSTOM_RATEHIST_RSP;
+
+/*
+ * CUSTOM BUILD v4.3: auto-longdist — firmware-adaptive ACK timeout.
+ * The governor watches the window-average RSSI (same clamped scale the
+ * thermal governor uses) and raises the AR_TIME_OUT ACK field to
+ * ack_weak while the link is weak, restoring the armed-time value
+ * once RSSI recovers above rssi_hi. enable: 0 = query, 1 = arm (uses
+ * the supplied thresholds; 0 fields keep defaults), 2 = disarm and
+ * restore the saved value immediately.
+ */
+typedef PREPACK struct {
+    A_UINT32 enable;
+    A_UINT32 rssi_lo;      /* avg RSSI below this -> raise ack timeout */
+    A_UINT32 rssi_hi;      /* avg RSSI above this -> restore saved    */
+    A_UINT32 ack_weak;     /* ACK field value used while link is weak */
+} POSTPACK WMI_CUSTOM_AUTOLD_CMD;
+
+typedef PREPACK struct {
+    A_UINT32 enable;       /* 0 = off, 1 = armed */
+    A_UINT32 cur;          /* current 0x8014 ACK field */
+    A_UINT32 saved;        /* value restored when the link recovers */
+    A_UINT32 avg_rssi;     /* last window-average RSSI (0 = no data)  */
+    A_UINT32 state;        /* 0 = normal, 1 = weak-link timeout active */
+} POSTPACK WMI_CUSTOM_AUTOLD_RSP;
 
 /*
  * Frame Types

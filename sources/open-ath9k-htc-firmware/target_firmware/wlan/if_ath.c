@@ -577,6 +577,26 @@ static a_uint32_t custom_bmiss_total = 0;
 static a_uint32_t custom_bmiss_window = 0;
 static a_uint32_t custom_bmiss_last_ms = 0;
 
+/* CUSTOM BUILD v4.3: auto-longdist adaptive ACK timeout. Runs its own
+ * unconditional RSSI window (the thermal window only fills when the
+ * RX hooks are on) and re-writes the AR_TIME_OUT ACK field directly -
+ * complementary to the host-side re-assert worker, which only fires
+ * while a manual ack_timeout override is set. */
+#define CUSTOM_AL_RSSI_LO_DEF   30
+#define CUSTOM_AL_RSSI_HI_DEF   40
+#define CUSTOM_AL_ACK_WEAK_DEF  200
+
+static a_uint8_t  custom_al_armed = 0;
+static a_uint32_t custom_al_rssi_lo = CUSTOM_AL_RSSI_LO_DEF;
+static a_uint32_t custom_al_rssi_hi = CUSTOM_AL_RSSI_HI_DEF;
+static a_uint32_t custom_al_ack_weak = CUSTOM_AL_ACK_WEAK_DEF;
+static a_uint8_t  custom_al_state = 0;    /* 0 = normal, 1 = weak link */
+static a_uint32_t custom_al_saved = 0;    /* ACK field restored on recovery */
+static a_uint32_t custom_al_last_ms = 0;
+static a_int32_t  custom_al_rssi_sum = 0;
+static a_uint32_t custom_al_frames = 0;
+static a_uint32_t custom_al_avg = 0;      /* last computed window avg */
+
 /* mini-NetFlow: per-MAC accounting (4 entries, u16 saturated) */
 static a_uint8_t  custom_nfl_mac[4][6];
 static a_uint16_t custom_nfl_frames[4];
@@ -788,6 +808,16 @@ static a_bool_t custom_rx_frame_process(struct ath_softc_tgt *sc,
 		custom_beacons_window++;
 	}
 
+	/* CUSTOM BUILD v4.3: unconditional RSSI accumulation for the
+	 * auto-longdist governor (same clamping as the thermal path). */
+	{
+		a_int32_t ar = rxstats->rs_rssi_combined;
+		if (ar < 0)
+			ar = 0;
+		custom_al_rssi_sum += ar;
+		custom_al_frames++;
+	}
+
 	if (!custom_rx_hooks)
 		return FALSE;   /* isolation: stock RX path only */
 
@@ -828,6 +858,48 @@ static a_bool_t custom_rx_frame_process(struct ath_softc_tgt *sc,
 	}
 
 	return custom_rx_filter_frame(wh);
+}
+
+/* CUSTOM BUILD v4.3: auto-longdist governor tick. Called from the RX
+ * tasklet on every pass; internally rate-limited to CUSTOM_TICK_MS and
+ * a no-op while disarmed. */
+static void custom_autold_tick(struct ath_softc_tgt *sc)
+{
+	a_uint32_t now = A_MS_TICKGET();
+	a_uint32_t reg;
+	a_int32_t avg;
+
+	if (!custom_al_armed)
+		return;
+	if (now - custom_al_last_ms < CUSTOM_TICK_MS)
+		return;
+	custom_al_last_ms = now;
+
+	if (!custom_al_frames) {
+		custom_al_rssi_sum = 0;
+		return;
+	}
+	avg = custom_al_rssi_sum / (a_int32_t)custom_al_frames;
+	custom_al_rssi_sum = 0;
+	custom_al_frames = 0;
+	custom_al_avg = (a_uint32_t)avg;
+
+	reg = ioread32_mac(0x8014);   /* AR_TIME_OUT */
+	if (custom_al_state == 0) {
+		if ((a_uint32_t)avg < custom_al_rssi_lo) {
+			custom_al_saved = reg & 0x00003FFF;
+			reg = (reg & ~0x00003FFF) |
+			      (custom_al_ack_weak & 0x00003FFF);
+			iowrite32_mac(0x8014, reg);
+			custom_al_state = 1;
+			custom_log_bb(10, custom_al_ack_weak);
+		}
+	} else if ((a_uint32_t)avg >= custom_al_rssi_hi) {
+		reg = (reg & ~0x00003FFF) | (custom_al_saved & 0x00003FFF);
+		iowrite32_mac(0x8014, reg);
+		custom_al_state = 0;
+		custom_log_bb(10, custom_al_saved);
+	}
 }
 
 /* periodic chores, rate-limited by CUSTOM_TICK_MS; driven by the RX path
@@ -997,6 +1069,10 @@ static void ath_tgt_rx_tasklet(TQUEUE_ARG data)
 	/* CUSTOM BUILD v2: periodic chores tick (beacons/traffic driven) */
 	if (custom_rx_hooks)
 		custom_periodic_chores(sc, FALSE);
+
+	/* CUSTOM BUILD v4.3: auto-longdist governor - runs regardless of
+	 * the RX hooks (it keeps its own unconditional RSSI window). */
+	custom_autold_tick(sc);
 
 	do {
 		bf = asf_tailq_first(&sc->sc_rxbuf);
@@ -2502,6 +2578,64 @@ static void handle_ratehist_cmd(void *Context, A_UINT16 Command,
 		    (A_UINT8 *)&rsp, sizeof(rsp));
 }
 
+/* CUSTOM BUILD v4.3: auto-longdist governor control. enable: 0 =
+ * query, 1 = arm (0 threshold fields keep the defaults), 2 = disarm
+ * and restore the saved ACK field immediately. */
+static void handle_autold_cmd(void *Context, A_UINT16 Command,
+			      A_UINT16 SeqNo, A_UINT8 *buffer,
+			      a_int32_t Length)
+{
+	struct ath_softc_tgt *sc = (struct ath_softc_tgt *)Context;
+	WMI_CUSTOM_AUTOLD_RSP rsp;
+	a_uint32_t enable = 0, rssi_lo = 0, rssi_hi = 0, ack_weak = 0;
+	a_uint32_t reg;
+
+	(void)Command;
+	if (buffer && Length >= (a_int32_t)sizeof(WMI_CUSTOM_AUTOLD_CMD)) {
+		WMI_CUSTOM_AUTOLD_CMD *cmd = (WMI_CUSTOM_AUTOLD_CMD *)buffer;
+		enable   = adf_os_ntohl(cmd->enable);
+		rssi_lo  = adf_os_ntohl(cmd->rssi_lo);
+		rssi_hi  = adf_os_ntohl(cmd->rssi_hi);
+		ack_weak = adf_os_ntohl(cmd->ack_weak);
+	}
+
+	if (enable == 1) {
+		if (rssi_lo)
+			custom_al_rssi_lo = rssi_lo;
+		if (rssi_hi && rssi_hi > custom_al_rssi_lo)
+			custom_al_rssi_hi = rssi_hi;
+		else if (rssi_hi == custom_al_rssi_lo)
+			custom_al_rssi_hi = rssi_hi + 1;
+		if (ack_weak >= 1 && ack_weak <= 0x3FFF)
+			custom_al_ack_weak = ack_weak;
+		if (!custom_al_armed) {
+			custom_al_saved = ioread32_mac(0x8014) & 0x00003FFF;
+			custom_al_armed = 1;
+			custom_al_state = 0;
+			custom_al_last_ms = 0;
+		}
+	} else if (enable == 2) {
+		if (custom_al_armed && custom_al_state == 1) {
+			reg = ioread32_mac(0x8014);
+			reg = (reg & ~0x00003FFF) |
+			      (custom_al_saved & 0x00003FFF);
+			iowrite32_mac(0x8014, reg);
+		}
+		custom_al_armed = 0;
+		custom_al_state = 0;
+	}
+
+	reg = ioread32_mac(0x8014);
+	rsp.enable  = adf_os_htonl(custom_al_armed);
+	rsp.cur     = adf_os_htonl(reg & 0x00003FFF);
+	rsp.saved   = adf_os_htonl(custom_al_saved);
+	rsp.avg_rssi = adf_os_htonl(custom_al_avg);
+	rsp.state   = adf_os_htonl(custom_al_state);
+
+	wmi_cmd_rsp(sc->tgt_wmi_handle, Command, SeqNo,
+		    (A_UINT8 *)&rsp, sizeof(rsp));
+}
+
 /* CUSTOM BUILD v2: firmware-side adaptive ANI control */
 static void handle_ani_auto_cmd(void *Context, A_UINT16 Command,
 				A_UINT16 SeqNo, A_UINT8 *buffer,
@@ -2943,6 +3077,7 @@ static WMI_DISPATCH_ENTRY Magpie_Sys_DispatchEntries[] =
 	{handle_linkdiag_cmd,         WMI_CUSTOM_LINKDIAG_CMDID,    0},
 	{handle_beacon_cmd,           WMI_CUSTOM_BEACON_CMDID,      0},
 	{handle_ratehist_cmd,         WMI_CUSTOM_RATEHIST_CMDID,    0},
+	{handle_autold_cmd,           WMI_CUSTOM_AUTOLD_CMDID,      0},
 };
 
 /*****************/

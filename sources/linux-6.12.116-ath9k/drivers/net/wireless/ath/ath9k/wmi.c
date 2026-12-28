@@ -874,3 +874,34 @@ int ath9k_wmi_ratehist(struct wmi *wmi, u32 page, u32 reset,
 	}
 	return 0;
 }
+
+/* CUSTOM BUILD v4.3: auto-longdist governor. enable 0 = query,
+ * 1 = arm (0 fields keep firmware defaults), 2 = disarm+restore. */
+int ath9k_wmi_autold(struct wmi *wmi, u32 enable, u32 rssi_lo,
+		     u32 rssi_hi, u32 ack_weak,
+		     struct wmi_custom_autold_rsp *out)
+{
+	struct wmi_custom_autold_cmd cmd = {
+		.enable = cpu_to_be32(enable),
+		.rssi_lo = cpu_to_be32(rssi_lo),
+		.rssi_hi = cpu_to_be32(rssi_hi),
+		.ack_weak = cpu_to_be32(ack_weak)
+	};
+	struct wmi_custom_autold_rsp rsp;
+	int ret;
+
+	memset(&rsp, 0, sizeof(rsp));
+
+	ret = ath9k_wmi_cmd(wmi, WMI_CUSTOM_AUTOLD_CMDID,
+			    (u8 *)&cmd, sizeof(cmd),
+			    (u8 *)&rsp, sizeof(rsp), HZ * 2);
+	if (ret)
+		return ret;
+
+	out->enable   = be32_to_cpu(rsp.enable);
+	out->cur      = be32_to_cpu(rsp.cur);
+	out->saved    = be32_to_cpu(rsp.saved);
+	out->avg_rssi = be32_to_cpu(rsp.avg_rssi);
+	out->state    = be32_to_cpu(rsp.state);
+	return 0;
+}
