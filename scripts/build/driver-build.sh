@@ -12,14 +12,18 @@ B="${BUILD_DIR:-$HOME/ath9k-fw-build}"    # space-free mirror + output dir
 ATH9K=$B/driver/ath/ath9k
 
 [ -d "$SRC" ] || { echo "FATAL: driver sources not found at $SRC" >&2; exit 1; }
-[ -d "/lib/modules/$(uname -r)/build" ] || { echo "FATAL: kernel headers for $(uname -r) not installed (linux-headers-$(uname -r))" >&2; exit 1; }
+
+# Kernel build tree: defaults to the running kernel's headers; CI (and cross
+# builds) override with KDIR, e.g. KDIR=/usr/src/linux-headers-6.12.x-amd64.
+KDIR="${KDIR:-/lib/modules/$(uname -r)/build}"
+[ -d "$KDIR" ] || { echo "FATAL: kernel build tree not found ($KDIR) — install linux-headers-$(uname -r) or set KDIR" >&2; exit 1; }
 
 # sync the (already-patched) sources into the mirror
 rsync -a "$SRC/" "$B/driver/ath/"
 
 cp "$HERE/ath9k-htc.kbuild" "$ATH9K/Kbuild"
 
-make -C "/lib/modules/$(uname -r)/build" M="$ATH9K" modules
+make -C "$KDIR" M="$ATH9K" modules
 
 cp "$ATH9K/ath9k_htc.ko" "$B/ath9k_htc.ko"
 cp "$ATH9K/ath9k_common.ko" "$B/ath9k_common.ko"

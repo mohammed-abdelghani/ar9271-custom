@@ -1,0 +1,94 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  patches-match-sources:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify patches/ == sources/ delta vs pinned upstream
+        run: scripts/ci/check-patches.sh
+
+  driver-build:
+    # Debian trixie container: linux-headers-amd64 there is the 6.12 series.
+    # actions/checkout needs node, which the bare image lacks, so the repo is
+    # cloned with git inside the container instead.
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install tools and clone repo
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git ca-certificates curl make gcc bc rsync
+          git clone --quiet \
+            "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" \
+            repo
+          git -C repo checkout --quiet "${{ github.sha }}"
+      - name: Install Linux 6.12 headers
+        run: |
+          set -e
+          apt-get update
+          apt-get install -y --no-install-recommends linux-headers-amd64
+      - name: Build ath9k_htc.ko + ath9k_common.ko
+        working-directory: repo
+        run: |
+          set -e
+          KDIR="$(ls -d /usr/src/linux-headers-*-amd64 | head -1)"
+          echo "KDIR=$KDIR"
+          KDIR="$KDIR" ./scripts/build/driver-build.sh
+      - name: Verify module objects
+        run: |
+          ls -la "$HOME/ath9k-fw-build/ath9k_htc.ko" \
+                 "$HOME/ath9k-fw-build/ath9k_common.ko"
+
+  firmware-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache firmware build tree (includes Xtensa toolchain)
+        uses: actions/cache@v4
+        with:
+          path: ~/ath9k-fw-build
+          key: fw-build-${{ hashFiles('sources/open-ath9k-htc-firmware/**', 'scripts/build/fw-build.sh') }}
+          restore-keys: |
+            fw-build-
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            rsync curl bc make gcc g++ gawk bison flex texinfo \
+            cmake perl python3
+      - name: Build firmware
+        run: ./scripts/build/fw-build.sh
+      - name: DRAM budget gate (_bss_end <= 0x50DB20)
+        run: |
+          set -e
+          FW=$HOME/ath9k-fw-build/fw/open-ath9k-htc-firmware
+          ELF=$FW/target_firmware/build/k2/fw.elf
+          NM=$FW/toolchain/inst/bin/xtensa-elf-nm
+          [ -f "$ELF" ] || { echo "FATAL: $ELF missing"; exit 1; }
+          [ -x "$NM" ] || { echo "FATAL: $NM missing"; exit 1; }
+          BSS=$("$NM" "$ELF" | awk '$3=="_bss_end" || $NF=="_bss_end" {print $1; exit}')
+          [ -n "$BSS" ] || BSS=$("$NM" "$ELF" | awk '/_bss_end/ {print $1; exit}')
+          [ -n "$BSS" ] || { echo "FATAL: _bss_end not found in $ELF"; exit 1; }
+          echo "_bss_end = 0x$BSS  (hard limit 0x50DB20 — ROM scratch boundary)"
+          "$NM" --print-size "$ELF" 2>/dev/null | awk '/_bss_end/ {print}' || true
+          if [ "$((16#$BSS))" -gt "$((16#50DB20))" ]; then
+            echo "FATAL: _bss_end 0x$BSS exceeds the 0x50DB20 dram budget —"
+            echo "       the firmware will fail early boot (SREV -95)."
+            echo "       Free .bss bytes first (docs/18 section 2)."
+            exit 1
+          fi
+          echo "DRAM budget OK"
+      - name: Report firmware size
+        run: |
+          FW=$HOME/ath9k-fw-build/fw/open-ath9k-htc-firmware
+          ls -l "$FW"/target_firmware/build/k2/htc_9271.fw \
+                "$HOME/ath9k-fw-build/htc_9271.fw" 2>/dev/null || true
