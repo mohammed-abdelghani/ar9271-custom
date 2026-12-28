@@ -63,7 +63,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            rsync curl bc make gcc g++ gawk bison flex texinfo \
+            rsync curl bc make build-essential gawk bison flex texinfo \
             cmake perl python3
       - name: Build firmware
         run: ./scripts/build/fw-build.sh
