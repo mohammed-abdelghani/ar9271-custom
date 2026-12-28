@@ -1622,6 +1622,70 @@ static const struct file_operations fops_beacon = {
 	.llseek = default_llseek,
 };
 
+/* CUSTOM BUILD v4.3: per-rate pressure histogram. Index space is the
+ * firmware baseIndex: 0-11 legacy CCK/OFDM, 12-19 = MCS0-7. att =
+ * completed frames, err = of those, frames that needed retries or
+ * failed. Write 1 to reset the target counters. */
+static ssize_t read_file_ratehist(struct file *file, char __user *user_buf,
+				  size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	char buf[640];
+	unsigned int len = 0;
+	u16 att[WMI_CUSTOM_RATEHIST_PAGE], err[WMI_CUSTOM_RATEHIST_PAGE];
+	u32 idx, page;
+	int ret;
+
+	len += sprintf(buf + len,
+		       "per-rate pressure histogram (index: att err)\n");
+	len += sprintf(buf + len,
+		       "(0-11 legacy CCK/OFDM, 12-19 = MCS0-7; "
+		       "err = retried or failed)\n");
+	for (page = 0;
+	     page < WMI_CUSTOM_RATEHIST_MAX / WMI_CUSTOM_RATEHIST_PAGE;
+	     page++) {
+		ret = ath9k_wmi_ratehist(priv->wmi, page, 0, att, err);
+		if (ret)
+			return ret;
+		for (idx = 0; idx < WMI_CUSTOM_RATEHIST_PAGE; idx++) {
+			u32 i = page * WMI_CUSTOM_RATEHIST_PAGE + idx;
+			len += sprintf(buf + len, "%2u: %5u %5u\n", i,
+				       att[idx], err[idx]);
+		}
+	}
+	len += sprintf(buf + len, "(write 1 to reset the counters)\n");
+
+	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
+}
+
+static ssize_t write_file_ratehist(struct file *file,
+				   const char __user *user_buf,
+				   size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	u16 att[WMI_CUSTOM_RATEHIST_PAGE], err[WMI_CUSTOM_RATEHIST_PAGE];
+	unsigned long val;
+	int ret;
+
+	ret = kstrtoul_from_user(user_buf, count, 0, &val);
+	if (ret)
+		return ret;
+	if (val != 1)
+		return -EINVAL;
+
+	/* reset applies globally; any page works, use page 0 */
+	ret = ath9k_wmi_ratehist(priv->wmi, 0, 1, att, err);
+	return ret ?: count;
+}
+
+static const struct file_operations fops_ratehist = {
+	.read = read_file_ratehist,
+	.write = write_file_ratehist,
+	.open = simple_open,
+	.owner = THIS_MODULE,
+	.llseek = default_llseek,
+};
+
 /* CUSTOM BUILD: live noise floor monitor + raw CCA threshold knob.
  * Read: chain-0 noise floor in signed dBm (AR_PHY_CCA bits 19..27).
  * Write: raw minCCA threshold byte (AR_PHY_CCA bits 0..7, signed dBm
@@ -2407,6 +2471,8 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
 			    priv, &fops_linkdiag);
 	debugfs_create_file("beacon", 0600, priv->debug.debugfs_phy,
 			    priv, &fops_beacon);
+	debugfs_create_file("ratehist", 0600, priv->debug.debugfs_phy,
+			    priv, &fops_ratehist);
 
 	ath9k_cmn_debug_base_eeprom(priv->debug.debugfs_phy, priv->ah);
 	ath9k_cmn_debug_modal_eeprom(priv->debug.debugfs_phy, priv->ah);

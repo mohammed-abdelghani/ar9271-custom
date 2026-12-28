@@ -555,6 +555,13 @@ a_uint32_t custom_link_rate_down = 0;
 a_uint32_t custom_link_rate_up = 0;
 static a_int32_t custom_link_last_rix = -1;
 
+/* CUSTOM BUILD v4.3: per-rate pressure histogram (read via
+ * WMI_CUSTOM_RATEHIST). Indexed by series.rix (baseIndex space,
+ * 0-19). att = completed frames, err = of those, frames that needed
+ * retries or failed outright. Saturating at 0xFFFF. */
+a_uint16_t custom_ratehist_att[20] = { 0 };
+a_uint16_t custom_ratehist_err[20] = { 0 };
+
 static void
 rcRateSetseries(const RATE_TABLE_11N *pRateTable ,
                 struct ath_rc_series *series,
@@ -1173,6 +1180,13 @@ ath_rate_tx_complete_11n(struct ath_softc_tgt *sc,
 	int finalTSIdx = ds->ds_txstat.ts_rate;
 	int tx_status = 0;
 
+	if ((ds->ds_txstat.ts_status & HAL_TXERR_XRETRY) ||
+	    (ds->ds_txstat.ts_status & HAL_TXERR_FIFO) ||
+	    (ds->ds_txstat.ts_flags & HAL_TX_DATA_UNDERRUN) ||
+	    (ds->ds_txstat.ts_flags & HAL_TX_DELIM_UNDERRUN)) {
+		tx_status = 1;
+	}
+
 	/* CUSTOM BUILD v4.3: rate direction counters for linkdiag */
 	if (ds->ds_txstat.ts_rate >= 0) {
 		a_int32_t rix = (a_int32_t) rcs[finalTSIdx].rix;
@@ -1183,13 +1197,16 @@ ath_rate_tx_complete_11n(struct ath_softc_tgt *sc,
 				custom_link_rate_up++;
 		}
 		custom_link_last_rix = rix;
-	}
 
-	if ((ds->ds_txstat.ts_status & HAL_TXERR_XRETRY) ||
-	    (ds->ds_txstat.ts_status & HAL_TXERR_FIFO) ||
-	    (ds->ds_txstat.ts_flags & HAL_TX_DATA_UNDERRUN) ||
-	    (ds->ds_txstat.ts_flags & HAL_TX_DELIM_UNDERRUN)) {
-		tx_status = 1;
+		/* CUSTOM BUILD v4.3: per-rate histogram */
+		if (rix >= 0 && rix < 20) {
+			if (custom_ratehist_att[rix] != 0xFFFF)
+				custom_ratehist_att[rix]++;
+			if ((ds->ds_txstat.ts_shortretry ||
+			     ds->ds_txstat.ts_longretry || tx_status) &&
+			    custom_ratehist_err[rix] != 0xFFFF)
+				custom_ratehist_err[rix]++;
+		}
 	}
 
 	rcUpdate_11n(sc, an,

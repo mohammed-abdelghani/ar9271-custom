@@ -182,6 +182,7 @@ typedef enum {
     /* CUSTOM BUILD v4.3: link-quality diagnostics (matches driver wmi.h) */
     WMI_CUSTOM_LINKDIAG_CMDID,
     WMI_CUSTOM_BEACON_CMDID,
+    WMI_CUSTOM_RATEHIST_CMDID,
 } WMI_COMMAND_ID;
 
 /*
@@ -379,6 +380,28 @@ typedef PREPACK struct {
     A_UINT32 bmiss_window;
     A_UINT32 last_bmiss_ms;
 } POSTPACK WMI_CUSTOM_BEACON_RSP;
+
+/*
+ * CUSTOM BUILD v4.3: per-rate pressure histogram. Counts completed
+ * data frames attributed to the FINAL transmitted rate index
+ * (series.rix / baseIndex space: 0-11 legacy CCK/OFDM, 12-19 =
+ * MCS0-7), split into attempts and frames that needed retries or
+ * failed. Paged at 8 entries so the reply stays well under the 64B
+ * wire boundary (36B payload).
+ */
+#define WMI_CUSTOM_RATEHIST_PAGE 8
+#define WMI_CUSTOM_RATEHIST_MAX  20
+
+typedef PREPACK struct {
+    A_UINT32 page;         /* 0..2 (MAX/PAGE rounded up); 0xFF = meta */
+    A_UINT32 reset;        /* 1 = clear all counters after reading     */
+} POSTPACK WMI_CUSTOM_RATEHIST_CMD;
+
+typedef PREPACK struct {
+    A_UINT32 page;
+    A_UINT16 att[WMI_CUSTOM_RATEHIST_PAGE];   /* frames completed at rate */
+    A_UINT16 err[WMI_CUSTOM_RATEHIST_PAGE];   /* of those, retried/failed */
+} POSTPACK WMI_CUSTOM_RATEHIST_RSP;
 
 /*
  * Frame Types

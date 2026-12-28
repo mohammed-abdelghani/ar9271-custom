@@ -537,6 +537,9 @@ extern a_uint32_t custom_rate_usage[CUSTOM_RATE_USAGE_MAX];
 /* CUSTOM BUILD v4.3: rate-direction counters (ratectrl_11n_ln.c) */
 extern a_uint32_t custom_link_rate_down;
 extern a_uint32_t custom_link_rate_up;
+/* CUSTOM BUILD v4.3: per-rate pressure histogram (ratectrl_11n_ln.c) */
+extern a_uint16_t custom_ratehist_att[20];
+extern a_uint16_t custom_ratehist_err[20];
 
 static a_uint32_t custom_tick_last_ms = 0;
 static a_uint32_t custom_uptime_ticks = 0;
@@ -2460,6 +2463,45 @@ static void handle_beacon_cmd(void *Context, A_UINT16 Command,
 		    (A_UINT8 *)&rsp, sizeof(rsp));
 }
 
+/* CUSTOM BUILD v4.3: per-rate pressure histogram, paged at 8 entries
+ * per reply. reset=1 clears all counters after reading. */
+static void handle_ratehist_cmd(void *Context, A_UINT16 Command,
+				A_UINT16 SeqNo, A_UINT8 *buffer,
+				a_int32_t Length)
+{
+	struct ath_softc_tgt *sc = (struct ath_softc_tgt *)Context;
+	WMI_CUSTOM_RATEHIST_RSP rsp;
+	a_uint32_t page = 0, reset = 0, base, i;
+
+	(void)Command;
+	if (buffer && Length >= (a_int32_t)sizeof(WMI_CUSTOM_RATEHIST_CMD)) {
+		WMI_CUSTOM_RATEHIST_CMD *cmd = (WMI_CUSTOM_RATEHIST_CMD *)buffer;
+		page = adf_os_ntohl(cmd->page);
+		reset = adf_os_ntohl(cmd->reset);
+	}
+	if (page >= WMI_CUSTOM_RATEHIST_MAX / WMI_CUSTOM_RATEHIST_PAGE)
+		page = 0;
+
+	adf_os_mem_set(&rsp, 0, sizeof(rsp));
+	rsp.page = adf_os_htonl(page);
+	base = page * WMI_CUSTOM_RATEHIST_PAGE;
+	for (i = 0; i < WMI_CUSTOM_RATEHIST_PAGE; i++) {
+		a_uint32_t idx = base + i;
+		if (idx < WMI_CUSTOM_RATEHIST_MAX) {
+			rsp.att[i] = adf_os_htons(custom_ratehist_att[idx]);
+			rsp.err[i] = adf_os_htons(custom_ratehist_err[idx]);
+		}
+	}
+
+	if (reset) {
+		adf_os_mem_set(custom_ratehist_att, 0, sizeof(custom_ratehist_att));
+		adf_os_mem_set(custom_ratehist_err, 0, sizeof(custom_ratehist_err));
+	}
+
+	wmi_cmd_rsp(sc->tgt_wmi_handle, Command, SeqNo,
+		    (A_UINT8 *)&rsp, sizeof(rsp));
+}
+
 /* CUSTOM BUILD v2: firmware-side adaptive ANI control */
 static void handle_ani_auto_cmd(void *Context, A_UINT16 Command,
 				A_UINT16 SeqNo, A_UINT8 *buffer,
@@ -2900,6 +2942,7 @@ static WMI_DISPATCH_ENTRY Magpie_Sys_DispatchEntries[] =
 	{handle_thermal_cmd,          WMI_CUSTOM_THERMAL_CMDID,     0},
 	{handle_linkdiag_cmd,         WMI_CUSTOM_LINKDIAG_CMDID,    0},
 	{handle_beacon_cmd,           WMI_CUSTOM_BEACON_CMDID,      0},
+	{handle_ratehist_cmd,         WMI_CUSTOM_RATEHIST_CMDID,    0},
 };
 
 /*****************/

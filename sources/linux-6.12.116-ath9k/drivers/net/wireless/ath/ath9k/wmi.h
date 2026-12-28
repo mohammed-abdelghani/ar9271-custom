@@ -267,6 +267,7 @@ enum wmi_cmd_id {
 	WMI_CUSTOM_THERMAL_CMDID,
 	WMI_CUSTOM_LINKDIAG_CMDID,
 	WMI_CUSTOM_BEACON_CMDID,
+	WMI_CUSTOM_RATEHIST_CMDID,
 };
 
 enum wmi_event_id {
@@ -370,6 +371,23 @@ struct wmi_custom_beacon_rsp {
 	__be32 last_bmiss_ms;
 } __packed;
 
+/* CUSTOM BUILD v4.3: per-rate pressure histogram (must match firmware
+ * wmi.h). Paged at 8 entries; index space 0-19 (0-11 legacy, 12-19
+ * MCS0-7). */
+#define WMI_CUSTOM_RATEHIST_PAGE 8
+#define WMI_CUSTOM_RATEHIST_MAX  20
+
+struct wmi_custom_ratehist_cmd {
+	__be32 page;
+	__be32 reset;
+} __packed;
+
+struct wmi_custom_ratehist_rsp {
+	__be32 page;
+	__be16 att[WMI_CUSTOM_RATEHIST_PAGE];
+	__be16 err[WMI_CUSTOM_RATEHIST_PAGE];
+} __packed;
+
 struct wmi *ath9k_init_wmi(struct ath9k_htc_priv *priv);
 int ath9k_wmi_connect(struct htc_target *htc, struct wmi *wmi,
 		      enum htc_endpoint_id *wmi_ctrl_epid);
@@ -410,6 +428,9 @@ int ath9k_wmi_linkdiag(struct wmi *wmi, u32 reset,
 		       struct wmi_custom_linkdiag_rsp *out);
 int ath9k_wmi_beacon(struct wmi *wmi, u32 reset,
 		     struct wmi_custom_beacon_rsp *out);
+int ath9k_wmi_ratehist(struct wmi *wmi, u32 page, u32 reset,
+		       u16 att[WMI_CUSTOM_RATEHIST_PAGE],
+		       u16 err[WMI_CUSTOM_RATEHIST_PAGE]);
 void ath9k_wmi_event_tasklet(struct tasklet_struct *t);
 void ath9k_fatal_work(struct work_struct *work);
 void ath9k_wmi_event_drain(struct ath9k_htc_priv *priv);

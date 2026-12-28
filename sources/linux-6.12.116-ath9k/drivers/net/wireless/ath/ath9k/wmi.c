@@ -846,3 +846,31 @@ int ath9k_wmi_beacon(struct wmi *wmi, u32 reset,
 	out->last_bmiss_ms  = be32_to_cpu(rsp.last_bmiss_ms);
 	return 0;
 }
+
+/* CUSTOM BUILD v4.3: per-rate pressure histogram (paged, reset=1
+ * clears the target counters after sampling). */
+int ath9k_wmi_ratehist(struct wmi *wmi, u32 page, u32 reset,
+		       u16 att[WMI_CUSTOM_RATEHIST_PAGE],
+		       u16 err[WMI_CUSTOM_RATEHIST_PAGE])
+{
+	struct wmi_custom_ratehist_cmd cmd = {
+		.page = cpu_to_be32(page),
+		.reset = cpu_to_be32(reset)
+	};
+	struct wmi_custom_ratehist_rsp rsp;
+	int ret, i;
+
+	memset(&rsp, 0, sizeof(rsp));
+
+	ret = ath9k_wmi_cmd(wmi, WMI_CUSTOM_RATEHIST_CMDID,
+			    (u8 *)&cmd, sizeof(cmd),
+			    (u8 *)&rsp, sizeof(rsp), HZ * 2);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < WMI_CUSTOM_RATEHIST_PAGE; i++) {
+		att[i] = be16_to_cpu(rsp.att[i]);
+		err[i] = be16_to_cpu(rsp.err[i]);
+	}
+	return 0;
+}
