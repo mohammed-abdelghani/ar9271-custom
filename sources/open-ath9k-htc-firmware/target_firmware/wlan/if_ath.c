@@ -542,17 +542,17 @@ extern a_uint16_t custom_ratehist_att[20];
 extern a_uint16_t custom_ratehist_err[20];
 
 static a_uint32_t custom_tick_last_ms = 0;
-static a_uint32_t custom_uptime_ticks = 0;
-static a_uint32_t custom_tlm_seq = 0;
 
-static a_uint32_t custom_rx_frames_total = 0;
+/* v5: window counters are unconditional (cheap per-frame increments) so the
+ * periodic chores - thermal governor, auto-ANI, auto-spectral - get live
+ * inputs even with the RX hooks off. The hook-gated per-frame features
+ * (rssi_hist bins, netflow, macfilter) are the only ones still behind
+ * custom_rx_hooks. */
 static a_uint32_t custom_rx_frames_window = 0;
-static a_uint32_t custom_phy_errs_total = 0;
 static a_uint32_t custom_phy_errs_window = 0;
 
 static a_uint8_t  custom_rssi_hist[CUSTOM_RSSI_BINS];
-static a_uint32_t custom_rssi_total = 0;
-static a_uint32_t custom_rssi_win_sum = 0;   /* v4: per-tick average source */
+static a_uint32_t custom_rssi_win_sum = 0;   /* per-tick average source */
 
 static a_uint8_t  custom_ani_auto = 0;    /* 0 = host-manual, 1 = fw adaptive */
 static a_uint32_t custom_ani_level = 0;   /* current firstep level 0..2 */
@@ -560,9 +560,6 @@ static a_uint32_t custom_ani_level = 0;   /* current firstep level 0..2 */
 static a_uint8_t  custom_mf_mode = 0;     /* 0 = off, 1 = allow, 2 = block */
 static a_uint8_t  custom_mf_mac[CUSTOM_MACFILTER_MAX][6];
 static a_uint8_t  custom_mf_count = 0;
-
-static a_uint32_t custom_wd_strikes = 0;
-static a_uint32_t custom_wd_last_pending = 0xFFFFFFFF;
 
 /* ---- CUSTOM BUILD v3 ---- */
 static a_uint32_t custom_rc_num_tries = 0;   /* 0 = fw default (10); if_owl.c */
@@ -849,8 +846,10 @@ static a_bool_t custom_rx_frame_process(struct ath_softc_tgt *sc,
 	}
 
 	/* CUSTOM BUILD v4.3: unconditional RSSI accumulation for the
-	 * auto-longdist governor (same clamping as the thermal path). */
-	{
+	 * auto-longdist governor. v5: only while armed - the window is drained
+	 * by custom_autold_tick, so accumulating while disarmed grew the
+	 * sum/frame counters forever (int32 overflow over long uptimes). */
+	if (custom_al_armed) {
 		a_int32_t ar = rxstats->rs_rssi_combined;
 		if (ar < 0)
 			ar = 0;
@@ -858,17 +857,27 @@ static a_bool_t custom_rx_frame_process(struct ath_softc_tgt *sc,
 		custom_al_frames++;
 	}
 
+	/* CUSTOM BUILD v5: unconditional window statistics - two increments
+	 * per frame, same cost class as the beacon counter above. They feed
+	 * the periodic chores (thermal RSSI cap, auto-ANI error rate,
+	 * auto-spectral trigger) which now run with the RX hooks off. */
+	custom_rx_frames_window++;
+	if (rxstats->rs_phyerr)
+		custom_phy_errs_window++;
+
+	/* thermal governor RSSI input - unconditional so avg_rssi is real
+	 * with hooks=0 (clamped identically to the autold path). */
+	{
+		a_int32_t tr = rxstats->rs_rssi_combined;
+		if (tr < 0)
+			tr = 0;
+		custom_rssi_win_sum += (a_uint32_t)tr;
+	}
+
 	if (!custom_rx_hooks)
-		return FALSE;   /* isolation: stock RX path only */
+		return FALSE;   /* isolation: hook-gated features stay off */
 
 	(void)sc;
-	custom_rx_frames_total++;
-	custom_rx_frames_window++;
-
-	if (rxstats->rs_phyerr) {
-		custom_phy_errs_total++;
-		custom_phy_errs_window++;
-	}
 
 	rssi = rxstats->rs_rssi_combined;
 	if (rssi < 0)
@@ -877,8 +886,6 @@ static a_bool_t custom_rx_frame_process(struct ath_softc_tgt *sc,
 		rssi = CUSTOM_RSSI_BINS - 1;
 	if (custom_rssi_hist[rssi] != 0xFFFF)
 		custom_rssi_hist[rssi]++;
-	custom_rssi_total++;
-	custom_rssi_win_sum += rssi;   /* v4: thermal governor input */
 
 	/* v3: mini-NetFlow accounting */
 	{
@@ -942,18 +949,27 @@ static void custom_autold_tick(struct ath_softc_tgt *sc)
 	}
 }
 
+/* CUSTOM BUILD v5: runtime kill switch for the unconditional chores tick.
+ * Default ON (the decoupling is the point of v5); if the unconditional tick
+ * ever reproduces the control-path wedge, "chores off" in the thermal
+ * command restores the old hooks-gated behaviour without a rebuild. */
+static a_uint32_t custom_chores_enabled = 1;
+
 /* periodic chores, rate-limited by CUSTOM_TICK_MS; driven by the RX path
- * (beacons of the associated AP keep this alive when idle) and SWBA (AP). */
-static void custom_periodic_chores(struct ath_softc_tgt *sc, a_bool_t from_swba)
+ * (beacons of the associated AP keep this alive when idle). CUSTOM BUILD v5:
+ * runs regardless of custom_rx_hooks - its inputs (window counters, RSSI
+ * sum, rate-usage) are all maintained unconditionally now. The SWBA-driven
+ * variant (from_swba=TRUE, beacon-queue watchdog) was removed: it had no
+ * caller since the v3-fix pulled the call out of the SWBA interrupt
+ * context, and the watchdog never fired a reset anyway. */
+static void custom_periodic_chores(struct ath_softc_tgt *sc)
 {
-	struct ath_hal *ah = sc->sc_ah;
 	WMI_CUSTOM_TELEMETRY_EVT evt;
 	a_uint32_t now = A_MS_TICKGET();
 
 	if (now - custom_tick_last_ms < CUSTOM_TICK_MS)
 		return;
 	custom_tick_last_ms = now;
-	custom_uptime_ticks++;
 
 	/* 1) firmware-side adaptive ANI (v3: firstep + CCA threshold offset) */
 	if (custom_ani_auto && custom_rx_frames_window > 50) {
@@ -1010,29 +1026,8 @@ static void custom_periodic_chores(struct ath_softc_tgt *sc, a_bool_t from_swba)
 		}
 	}
 
-	/* 2) watchdog: wedged beacon queue (AP mode) -> self-reset request */
-	if (from_swba) {
-		a_uint32_t pending = ah->ah_numTxPending(ah, sc->sc_bhalq);
-
-		if (pending > 0 && pending >= custom_wd_last_pending) {
-			if (++custom_wd_strikes >= 3) {
-				/* CUSTOM BUILD v3-fix: this used to fire
-				 * WMI_FATAL_EVENTID (self-reset request) from the
-				 * SWBA context. In station mode sc_bhalq is not a
-				 * configured queue and ah_numTxPending can read
-				 * stale garbage, striking a host reset while the
-				 * host is mid-command - the control path then
-				 * wedges permanently. Strikes are still counted
-				 * and recorded in the black box for post-mortem,
-				 * but the reset request is gone. */
-				custom_log_bb(2, custom_wd_strikes);
-				custom_wd_strikes = 0;
-			}
-		} else {
-			custom_wd_strikes = 0;
-		}
-		custom_wd_last_pending = pending;
-	}
+	/* 2) CUSTOM BUILD v5: the SWBA beacon-queue watchdog that used to live
+	 * here is gone - see the function comment above. */
 
 	/* 2b) CUSTOM BUILD v4: thermal governor (PA heat = output power x duty) */
 	{
@@ -1106,9 +1101,10 @@ static void ath_tgt_rx_tasklet(TQUEUE_ARG data)
 	struct ath_rx_status *rxstats;
 	adf_nbuf_t skb = ADF_NBUF_NULL;
 
-	/* CUSTOM BUILD v2: periodic chores tick (beacons/traffic driven) */
-	if (custom_rx_hooks)
-		custom_periodic_chores(sc, FALSE);
+	/* CUSTOM BUILD v5: chores tick is unconditional (kill switch:
+	 * custom_chores_enabled, flipped via the thermal command flags). */
+	if (custom_chores_enabled)
+		custom_periodic_chores(sc);
 
 	/* CUSTOM BUILD v4.3: auto-longdist governor - runs regardless of
 	 * the RX hooks (it keeps its own unconditional RSSI window). */
@@ -2479,6 +2475,11 @@ static void handle_thermal_cmd(void *Context, A_UINT16 Command,
 			custom_rx_hooks = 1;
 		else if (flags & CUSTOM_TH_FLAG_HOOKS_OFF)
 			custom_rx_hooks = 0;
+		/* v5: chores kill switch (mutually exclusive bits) */
+		if (flags & CUSTOM_TH_FLAG_CHORES_OFF)
+			custom_chores_enabled = 0;
+		else if (flags & CUSTOM_TH_FLAG_CHORES_ON)
+			custom_chores_enabled = 1;
 	}
 
 	rsp.mode = adf_os_htonl(custom_th_mode);
@@ -2488,6 +2489,7 @@ static void handle_thermal_cmd(void *Context, A_UINT16 Command,
 	rsp.avg_rssi = adf_os_htonl((a_uint32_t)custom_th_avg_rssi);
 	rsp.tx_window = adf_os_htonl(custom_th_tx_window);
 	rsp.rx_window = adf_os_htonl(custom_th_rx_window);
+	rsp.chores = adf_os_htonl(custom_chores_enabled);
 
 	wmi_cmd_rsp(sc->tgt_wmi_handle, Command, SeqNo,
 		    (A_UINT8 *)&rsp, sizeof(rsp));
@@ -2787,10 +2789,8 @@ static void handle_rssi_hist_cmd(void *Context, A_UINT16 Command,
 	for (i = 0; i < WMI_CUSTOM_RSSI_HIST_BINS; i++)
 		rsp.bins[i] = custom_rssi_hist[i];
 
-	if (do_reset) {
+	if (do_reset)
 		adf_os_mem_set(custom_rssi_hist, 0, sizeof(custom_rssi_hist));
-		custom_rssi_total = 0;
-	}
 
 	wmi_cmd_rsp(sc->tgt_wmi_handle, Command, SeqNo,
 		    (A_UINT8 *)&rsp, sizeof(rsp));

@@ -773,7 +773,8 @@ static const struct file_operations fops_txpower = {
 
 /* ===== CUSTOM BUILD v4 (thermal) debugfs handlers ===== */
 /* Reads are live governor queries; writes accept "mode <0-3>",
- * "cap <0-63|255>" and "hooks <0|1>", or a bare number which sets the
+ * "cap <0-63|255>", "hooks <0|1>" and "chores on|off" (v5 kill switch for
+ * the unconditional periodic tick), or a bare number which sets the
  * mode. cap 0xFF = uncapped; mode bit0 = RSSI-aware cap, bit1 = duty
  * backoff. "hooks" flips the target RX-hook isolation switch at runtime
  * (docs/10 bisect tool). */
@@ -795,13 +796,14 @@ static ssize_t read_file_thermal(struct file *file, char __user *user_buf,
 		      "mode=%u (bit0=rssi-cap bit1=duty-backoff)\n"
 		      "cap=%u%s backoff=%u\n"
 		      "effective=%u/63 (XmitPower on data frames)\n"
-		      "avg_rssi=%u tx_window=%u rx_window=%u\n",
+		      "avg_rssi=%u tx_window=%u rx_window=%u\n"
+		      "chores=%u (1=periodic tick on, 0=kill switch off)\n",
 		      be32_to_cpu(rsp.mode), be32_to_cpu(rsp.cap),
 		      (be32_to_cpu(rsp.cap) == CUSTOM_TH_CAP_UNCAPPED) ?
 			      " (uncapped)" : "",
 		      be32_to_cpu(rsp.backoff), be32_to_cpu(rsp.effective),
 		      be32_to_cpu(rsp.avg_rssi), be32_to_cpu(rsp.tx_window),
-		      be32_to_cpu(rsp.rx_window));
+		      be32_to_cpu(rsp.rx_window), be32_to_cpu(rsp.chores));
 	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
 }
 
@@ -836,6 +838,10 @@ static ssize_t write_file_thermal(struct file *file,
 		if (a > 1)
 			return -EINVAL;
 		flags = a ? CUSTOM_TH_FLAG_HOOKS_ON : CUSTOM_TH_FLAG_HOOKS_OFF;
+	} else if (!strncmp(kbuf, "chores off", 10)) {
+		flags = CUSTOM_TH_FLAG_CHORES_OFF;
+	} else if (!strncmp(kbuf, "chores on", 9)) {
+		flags = CUSTOM_TH_FLAG_CHORES_ON;
 	} else if (sscanf(kbuf, "%u %u", &a, &b) == 2) {
 		if (a > 3 || (b > 0x3f && b != 0xff))
 			return -EINVAL;

@@ -81,7 +81,7 @@ struct wmi_custom_txpower_rsp {
 /* CUSTOM BUILD v4 (thermal): heat governor control. No die-temperature
  * sensor exists on the AR9271 - the firmware caps PA output power
  * (descriptor XmitPower) by link quality plus an optional static cap and
- * an optional duty backoff. Reply is 28B, under the 64B reply budget. */
+ * an optional duty backoff. Reply is 32B, under the 64B reply budget. */
 #define CUSTOM_TH_QUERY          0xFF   /* mode: query-only */
 /* CUSTOM BUILD v4-fix: cap 0xFF now means UNCAP (docs/12 "cap 255 removes
  * the cap" - the old firmware intercepted 0xFF as the query marker for both
@@ -90,6 +90,9 @@ struct wmi_custom_txpower_rsp {
 #define CUSTOM_TH_CAP_UNCAPPED   0xFF
 #define CUSTOM_TH_FLAG_HOOKS_ON  0x1   /* set target custom_rx_hooks = 1 */
 #define CUSTOM_TH_FLAG_HOOKS_OFF 0x2   /* set target custom_rx_hooks = 0 */
+/* CUSTOM BUILD v5: runtime kill switch for the unconditional chores tick */
+#define CUSTOM_TH_FLAG_CHORES_OFF 0x4
+#define CUSTOM_TH_FLAG_CHORES_ON  0x8
 
 struct wmi_custom_thermal_cmd {
 	__be32 mode;   /* 0xFF = query; bit0 = RSSI cap, bit1 = duty backoff */
@@ -106,6 +109,7 @@ struct wmi_custom_thermal_rsp {
 	__be32 avg_rssi;   /* window-average RSSI (0 = no RX traffic yet) */
 	__be32 tx_window;  /* TX rate-usage delta over the last 2s tick */
 	__be32 rx_window;  /* RX frames over the last 2s tick */
+	__be32 chores;     /* v5: 1 = periodic chores tick enabled, 0 = off */
 } __packed;
 
 /* CUSTOM BUILD v2: periodic telemetry event (target -> host) */

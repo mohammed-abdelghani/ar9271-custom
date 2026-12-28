@@ -328,6 +328,9 @@ typedef PREPACK struct {
                                            query marker for BOTH fields) */
 #define CUSTOM_TH_FLAG_HOOKS_ON  0x1   /* set custom_rx_hooks = 1 */
 #define CUSTOM_TH_FLAG_HOOKS_OFF 0x2   /* set custom_rx_hooks = 0 */
+/* CUSTOM BUILD v5: runtime kill switch for the unconditional chores tick */
+#define CUSTOM_TH_FLAG_CHORES_OFF 0x4
+#define CUSTOM_TH_FLAG_CHORES_ON  0x8
 
 typedef PREPACK struct {
     A_UINT32 mode;     /* CUSTOM_TH_QUERY = query, else bit0 = RSSI cap,
@@ -345,6 +348,7 @@ typedef PREPACK struct {
     A_UINT32 avg_rssi;   /* window-average RSSI (0 = no RX traffic yet) */
     A_UINT32 tx_window;  /* TX rate-usage delta over the last tick */
     A_UINT32 rx_window;  /* RX frames over the last tick */
+    A_UINT32 chores;     /* v5: 1 = periodic chores tick enabled, 0 = off */
 } POSTPACK WMI_CUSTOM_THERMAL_RSP;
 
 /*
