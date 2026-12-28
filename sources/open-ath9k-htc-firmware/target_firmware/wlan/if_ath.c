@@ -568,6 +568,11 @@ static a_uint32_t custom_baw_size = 0;       /* 0 = WME_MAX_BA default; if_owl.c
 
 static a_uint32_t custom_mf_dropped = 0;
 static a_uint32_t custom_beacons_window = 0;
+/* CUSTOM BUILD v4.3: beacon-loss detector state */
+static a_uint32_t custom_beacons_total = 0;
+static a_uint32_t custom_bmiss_total = 0;
+static a_uint32_t custom_bmiss_window = 0;
+static a_uint32_t custom_bmiss_last_ms = 0;
 
 /* mini-NetFlow: per-MAC accounting (4 entries, u16 saturated) */
 static a_uint8_t  custom_nfl_mac[4][6];
@@ -772,6 +777,14 @@ static a_bool_t custom_rx_frame_process(struct ath_softc_tgt *sc,
 {
 	a_int32_t rssi;
 
+	/* CUSTOM BUILD v4.3: beacon counting runs unconditionally (two
+	 * comparisons per frame) so beacon-loss stats work with the RX
+	 * hooks off; everything else stays gated below. */
+	if ((wh->i_fc[0] & 0x0c) == 0 && (wh->i_fc[0] & 0xf0) == 0x80) {
+		custom_beacons_total++;
+		custom_beacons_window++;
+	}
+
 	if (!custom_rx_hooks)
 		return FALSE;   /* isolation: stock RX path only */
 
@@ -793,11 +806,6 @@ static a_bool_t custom_rx_frame_process(struct ath_softc_tgt *sc,
 		custom_rssi_hist[rssi]++;
 	custom_rssi_total++;
 	custom_rssi_win_sum += rssi;   /* v4: thermal governor input */
-
-	/* v3: beacon counter */
-	if ((wh->i_fc[0] & 0x0c) == 0 && (wh->i_fc[0] & 0xf0) == 0x80) {
-		custom_beacons_window++;
-	}
 
 	/* v3: mini-NetFlow accounting */
 	{
@@ -970,6 +978,8 @@ static void custom_periodic_chores(struct ath_softc_tgt *sc, a_bool_t from_swba)
 	(void)evt;
 	custom_rx_frames_window = 0;
 	custom_phy_errs_window = 0;
+	custom_bmiss_window = 0;
+	custom_beacons_window = 0;
 }
 
 static void ath_tgt_rx_tasklet(TQUEUE_ARG data)
@@ -1624,6 +1634,13 @@ static void ath_fatal_tasklet(TQUEUE_ARG data )
 static void ath_bmiss_tasklet(TQUEUE_ARG data)
 {
 	struct ath_softc_tgt *sc = (struct ath_softc_tgt *)data;
+
+	/* CUSTOM BUILD v4.3: beacon-loss detector - count every hardware
+	 * BMISS (only raised while associated) and leave a black-box mark. */
+	custom_bmiss_total++;
+	custom_bmiss_window++;
+	custom_bmiss_last_ms = A_MS_TICKGET();
+	custom_log_bb(9, custom_bmiss_total);
 
 	wmi_event(sc->tgt_wmi_handle, WMI_BMISS_EVENTID, NULL, 0);
 }
@@ -2412,6 +2429,37 @@ static void handle_linkdiag_cmd(void *Context, A_UINT16 Command,
 		    (A_UINT8 *)&rsp, sizeof(rsp));
 }
 
+/* CUSTOM BUILD v4.3: beacon-loss detector query. reset=1 clears the
+ * counters after sampling (last_bmiss_ms is preserved). */
+static void handle_beacon_cmd(void *Context, A_UINT16 Command,
+			      A_UINT16 SeqNo, A_UINT8 *buffer,
+			      a_int32_t Length)
+{
+	struct ath_softc_tgt *sc = (struct ath_softc_tgt *)Context;
+	WMI_CUSTOM_BEACON_RSP rsp;
+	a_uint32_t reset = 0;
+
+	(void)Command;
+	if (buffer && Length >= (a_int32_t)sizeof(WMI_CUSTOM_BEACON_CMD))
+		reset = adf_os_ntohl(((WMI_CUSTOM_BEACON_CMD *)buffer)->reset);
+
+	rsp.beacons_total  = adf_os_htonl(custom_beacons_total);
+	rsp.beacons_window = adf_os_htonl(custom_beacons_window);
+	rsp.bmiss_total    = adf_os_htonl(custom_bmiss_total);
+	rsp.bmiss_window   = adf_os_htonl(custom_bmiss_window);
+	rsp.last_bmiss_ms  = adf_os_htonl(custom_bmiss_last_ms);
+
+	if (reset) {
+		custom_beacons_total = 0;
+		custom_beacons_window = 0;
+		custom_bmiss_total = 0;
+		custom_bmiss_window = 0;
+	}
+
+	wmi_cmd_rsp(sc->tgt_wmi_handle, Command, SeqNo,
+		    (A_UINT8 *)&rsp, sizeof(rsp));
+}
+
 /* CUSTOM BUILD v2: firmware-side adaptive ANI control */
 static void handle_ani_auto_cmd(void *Context, A_UINT16 Command,
 				A_UINT16 SeqNo, A_UINT8 *buffer,
@@ -2851,6 +2899,7 @@ static WMI_DISPATCH_ENTRY Magpie_Sys_DispatchEntries[] =
 	{handle_blackbox_cmd,         WMI_CUSTOM_BLACKBOX_CMDID,    0},
 	{handle_thermal_cmd,          WMI_CUSTOM_THERMAL_CMDID,     0},
 	{handle_linkdiag_cmd,         WMI_CUSTOM_LINKDIAG_CMDID,    0},
+	{handle_beacon_cmd,           WMI_CUSTOM_BEACON_CMDID,      0},
 };
 
 /*****************/

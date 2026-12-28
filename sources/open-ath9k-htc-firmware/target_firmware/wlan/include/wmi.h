@@ -181,6 +181,7 @@ typedef enum {
     WMI_CUSTOM_THERMAL_CMDID,
     /* CUSTOM BUILD v4.3: link-quality diagnostics (matches driver wmi.h) */
     WMI_CUSTOM_LINKDIAG_CMDID,
+    WMI_CUSTOM_BEACON_CMDID,
 } WMI_COMMAND_ID;
 
 /*
@@ -358,6 +359,26 @@ typedef PREPACK struct {
     A_UINT32 rate_down;  /* completed frames whose final rate index fell */
     A_UINT32 rate_up;    /* completed frames whose final rate index rose  */
 } POSTPACK WMI_CUSTOM_LINKDIAG_RSP;
+
+/*
+ * CUSTOM BUILD v4.3: beacon-loss detector. beacons_total counts every
+ * beacon frame seen on the RX path (independent of the RX hooks);
+ * bmiss_* counts hardware BMISS interrupts (the chip only raises these
+ * while associated, so a nonzero count implies a real association).
+ * last_bmiss_ms is the A_MS_TICKGET() timestamp of the most recent
+ * BMISS (0 = never since boot).
+ */
+typedef PREPACK struct {
+    A_UINT32 reset;    /* 1 = clear the counters after reading */
+} POSTPACK WMI_CUSTOM_BEACON_CMD;
+
+typedef PREPACK struct {
+    A_UINT32 beacons_total;
+    A_UINT32 beacons_window;
+    A_UINT32 bmiss_total;
+    A_UINT32 bmiss_window;
+    A_UINT32 last_bmiss_ms;
+} POSTPACK WMI_CUSTOM_BEACON_RSP;
 
 /*
  * Frame Types

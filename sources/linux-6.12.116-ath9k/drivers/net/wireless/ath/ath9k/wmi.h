@@ -266,6 +266,7 @@ enum wmi_cmd_id {
 	WMI_CUSTOM_BLACKBOX_CMDID,
 	WMI_CUSTOM_THERMAL_CMDID,
 	WMI_CUSTOM_LINKDIAG_CMDID,
+	WMI_CUSTOM_BEACON_CMDID,
 };
 
 enum wmi_event_id {
@@ -356,6 +357,19 @@ struct wmi_custom_linkdiag_rsp {
 	__be32 rate_up;
 } __packed;
 
+/* CUSTOM BUILD v4.3: beacon-loss detector (must match firmware wmi.h) */
+struct wmi_custom_beacon_cmd {
+	__be32 reset;   /* 1 = clear the counters after reading */
+} __packed;
+
+struct wmi_custom_beacon_rsp {
+	__be32 beacons_total;
+	__be32 beacons_window;
+	__be32 bmiss_total;
+	__be32 bmiss_window;
+	__be32 last_bmiss_ms;
+} __packed;
+
 struct wmi *ath9k_init_wmi(struct ath9k_htc_priv *priv);
 int ath9k_wmi_connect(struct htc_target *htc, struct wmi *wmi,
 		      enum htc_endpoint_id *wmi_ctrl_epid);
@@ -394,6 +408,8 @@ int ath9k_wmi_blackbox(struct wmi *wmi, u32 page,
 		       u8 *head, u8 *count, u32 ent[4]);
 int ath9k_wmi_linkdiag(struct wmi *wmi, u32 reset,
 		       struct wmi_custom_linkdiag_rsp *out);
+int ath9k_wmi_beacon(struct wmi *wmi, u32 reset,
+		     struct wmi_custom_beacon_rsp *out);
 void ath9k_wmi_event_tasklet(struct tasklet_struct *t);
 void ath9k_fatal_work(struct work_struct *work);
 void ath9k_wmi_event_drain(struct ath9k_htc_priv *priv);

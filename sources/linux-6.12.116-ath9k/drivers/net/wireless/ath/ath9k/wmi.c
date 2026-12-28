@@ -822,3 +822,27 @@ int ath9k_wmi_linkdiag(struct wmi *wmi, u32 reset,
 	out->rate_up       = be32_to_cpu(rsp.rate_up);
 	return 0;
 }
+
+/* CUSTOM BUILD v4.3: beacon-loss detector (reset=1 clears counters). */
+int ath9k_wmi_beacon(struct wmi *wmi, u32 reset,
+		     struct wmi_custom_beacon_rsp *out)
+{
+	struct wmi_custom_beacon_cmd cmd = { .reset = cpu_to_be32(reset) };
+	struct wmi_custom_beacon_rsp rsp;
+	int ret;
+
+	memset(&rsp, 0, sizeof(rsp));
+
+	ret = ath9k_wmi_cmd(wmi, WMI_CUSTOM_BEACON_CMDID,
+			    (u8 *)&cmd, sizeof(cmd),
+			    (u8 *)&rsp, sizeof(rsp), HZ * 2);
+	if (ret)
+		return ret;
+
+	out->beacons_total  = be32_to_cpu(rsp.beacons_total);
+	out->beacons_window = be32_to_cpu(rsp.beacons_window);
+	out->bmiss_total    = be32_to_cpu(rsp.bmiss_total);
+	out->bmiss_window   = be32_to_cpu(rsp.bmiss_window);
+	out->last_bmiss_ms  = be32_to_cpu(rsp.last_bmiss_ms);
+	return 0;
+}

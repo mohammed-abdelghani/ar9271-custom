@@ -1459,7 +1459,7 @@ static ssize_t read_file_blackbox(struct file *file, char __user *user_buf,
 	 * displayed as "spectral", "spec-enable" as "baw", "ack-to" as "?"). */
 	static const char * const names[] = { "(type-0)", "ani-step",
 		"wd-strike", "freq-note", "spectral", "th-cap",
-		"spec-enable", "baw", "ack-to" };
+		"spec-enable", "baw", "ack-to", "bmiss" };
 
 	len += sprintf(buf + len,
 		       "black box (page %u of 4, head=%u count=%u)\n",
@@ -1563,6 +1563,60 @@ static ssize_t write_file_linkdiag(struct file *file,
 static const struct file_operations fops_linkdiag = {
 	.read = read_file_linkdiag,
 	.write = write_file_linkdiag,
+	.open = simple_open,
+	.owner = THIS_MODULE,
+	.llseek = default_llseek,
+};
+
+/* CUSTOM BUILD v4.3: beacon-loss detector. beacons_* count beacon
+ * frames on the RX path; bmiss_* count hardware BMISS interrupts
+ * (only raised while associated). Write 1 to reset the counters. */
+static ssize_t read_file_beacon(struct file *file, char __user *user_buf,
+				size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	struct wmi_custom_beacon_rsp rsp;
+	char buf[256];
+	unsigned int len = 0;
+	int ret;
+
+	ret = ath9k_wmi_beacon(priv->wmi, 0, &rsp);
+	if (ret)
+		return ret;
+
+	len += sprintf(buf + len,
+		       "beacon-loss detector (cumulative since boot / last reset)\n");
+	len += sprintf(buf + len, "beacons_total=%u\n", rsp.beacons_total);
+	len += sprintf(buf + len, "beacons_window=%u\n", rsp.beacons_window);
+	len += sprintf(buf + len, "bmiss_total=%u\n", rsp.bmiss_total);
+	len += sprintf(buf + len, "bmiss_window=%u\n", rsp.bmiss_window);
+	len += sprintf(buf + len, "last_bmiss_ms=%u\n", rsp.last_bmiss_ms);
+	len += sprintf(buf + len, "(write 1 to reset the counters)\n");
+
+	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
+}
+
+static ssize_t write_file_beacon(struct file *file,
+				 const char __user *user_buf,
+				 size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	struct wmi_custom_beacon_rsp rsp;
+	unsigned long val;
+	int ret;
+
+	ret = kstrtoul_from_user(user_buf, count, 0, &val);
+	if (ret)
+		return ret;
+	if (val != 1)
+		return -EINVAL;
+
+	return ath9k_wmi_beacon(priv->wmi, 1, &rsp) ?: count;
+}
+
+static const struct file_operations fops_beacon = {
+	.read = read_file_beacon,
+	.write = write_file_beacon,
 	.open = simple_open,
 	.owner = THIS_MODULE,
 	.llseek = default_llseek,
@@ -2351,6 +2405,8 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
 			    priv, &fops_thermal);
 	debugfs_create_file("linkdiag", 0600, priv->debug.debugfs_phy,
 			    priv, &fops_linkdiag);
+	debugfs_create_file("beacon", 0600, priv->debug.debugfs_phy,
+			    priv, &fops_beacon);
 
 	ath9k_cmn_debug_base_eeprom(priv->debug.debugfs_phy, priv->ah);
 	ath9k_cmn_debug_modal_eeprom(priv->debug.debugfs_phy, priv->ah);
