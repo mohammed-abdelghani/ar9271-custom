@@ -533,7 +533,7 @@ static a_int32_t ath_startrecv(struct ath_softc_tgt *sc)
 #define CUSTOM_MACFILTER_MAX     8
 
 /* per-rate TX usage: incremented in rcRateSetseries() (ratectrl_11n_ln.c) */
-extern a_uint32_t custom_rate_usage[CUSTOM_RATE_USAGE_MAX];
+extern a_uint8_t custom_rate_usage[CUSTOM_RATE_USAGE_MAX];
 /* CUSTOM BUILD v4.3: rate-direction counters (ratectrl_11n_ln.c) */
 extern a_uint32_t custom_link_rate_down;
 extern a_uint32_t custom_link_rate_up;
@@ -2507,10 +2507,8 @@ static void handle_rate_usage_cmd(void *Context, A_UINT16 Command,
 	if (buffer && Length >= (a_int32_t)sizeof(WMI_CUSTOM_RATE_USAGE_CMD))
 		do_reset = (adf_os_ntohl(((WMI_CUSTOM_RATE_USAGE_CMD *)buffer)->reset) == 1);
 
-	for (i = 0; i < WMI_CUSTOM_RATE_USAGE_MAX; i++) {
-		a_uint32_t c = custom_rate_usage[i];
-		rsp.usage[i] = (a_uint8_t)(c > 255 ? 255 : c);
-	}
+	for (i = 0; i < WMI_CUSTOM_RATE_USAGE_MAX; i++)
+		rsp.usage[i] = custom_rate_usage[i];
 
 	if (do_reset)
 		adf_os_mem_set(custom_rate_usage, 0, sizeof(custom_rate_usage));

@@ -543,8 +543,11 @@ rcRateFind_ht(struct ath_softc_tgt *sc, struct atheros_node *pSib,
 }
 
 /* CUSTOM BUILD v2: per-rate TX usage counters (read via WMI_CUSTOM_RATE_USAGE_CMDID).
- * Incremented at series-build time - each entry counts one rate selection. */
-a_uint32_t custom_rate_usage[32] = { 0 };
+ * Incremented at series-build time - each entry counts one rate selection.
+ * u8 storage: the WMI reply already clamps each entry to 255, so the wider
+ * u32 counters were pure dram waste (the dram budget is the hard limit that
+ * bricks early boot when _bss_end crosses the ROM scratch boundary). */
+a_uint8_t custom_rate_usage[32] = { 0 };
 
 /* CUSTOM BUILD v4.3: link-quality counters (read via WMI_CUSTOM_LINKDIAG).
  * rate_down/rate_up count completed data frames whose FINAL transmitted
@@ -569,7 +572,7 @@ rcRateSetseries(const RATE_TABLE_11N *pRateTable ,
 		A_BOOL rtsctsenable, A_UINT32 chainmask,int stbc)
 {
 	/* CUSTOM BUILD v2: count this rate selection */
-	if (rix < 32 && custom_rate_usage[rix] != 0xFFFFFFFF)
+	if (rix < 32 && custom_rate_usage[rix] != 0xFF)
 		custom_rate_usage[rix]++;
 
 	series->tries = tries;
