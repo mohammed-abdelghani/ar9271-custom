@@ -1,5 +1,5 @@
 diff --git a/drivers/net/wireless/ath/ath9k/hif_usb.h b/drivers/net/wireless/ath/ath9k/hif_usb.h
-index 02655ed4e..1d64e3db0 100644
+index 02655ed..1d64e3d 100644
 --- a/drivers/net/wireless/ath/ath9k/hif_usb.h
 +++ b/drivers/net/wireless/ath/ath9k/hif_usb.h
 @@ -51,12 +51,14 @@ extern int htc_use_dev_fw;
@@ -20,7 +20,7 @@ index 02655ed4e..1d64e3db0 100644
  #define MAX_PKT_NUM_IN_TRANSFER 10
  
 diff --git a/drivers/net/wireless/ath/ath9k/htc.h b/drivers/net/wireless/ath/ath9k/htc.h
-index 6c33e898b..31d5f00b1 100644
+index 6c33e89..31d5f00 100644
 --- a/drivers/net/wireless/ath/ath9k/htc.h
 +++ b/drivers/net/wireless/ath/ath9k/htc.h
 @@ -251,7 +251,11 @@ struct ath9k_vif_iter_data {
@@ -158,7 +158,7 @@ index 6c33e898b..31d5f00b1 100644
  
  #endif /* HTC_H */
 diff --git a/drivers/net/wireless/ath/ath9k/htc_drv_debug.c b/drivers/net/wireless/ath/ath9k/htc_drv_debug.c
-index 9437d6987..10be7f256 100644
+index 9437d69..7dcb9bb 100644
 --- a/drivers/net/wireless/ath/ath9k/htc_drv_debug.c
 +++ b/drivers/net/wireless/ath/ath9k/htc_drv_debug.c
 @@ -15,6 +15,10 @@
@@ -172,7 +172,7 @@ index 9437d6987..10be7f256 100644
  
  static ssize_t read_file_tgt_int_stats(struct file *file, char __user *user_buf,
  				       size_t count, loff_t *ppos)
-@@ -393,96 +397,2168 @@ static const struct file_operations fops_debug = {
+@@ -393,96 +397,2174 @@ static const struct file_operations fops_debug = {
  	.llseek = default_llseek,
  };
  
@@ -617,7 +617,8 @@ index 9437d6987..10be7f256 100644
 +
 +/* ===== CUSTOM BUILD v4 (thermal) debugfs handlers ===== */
 +/* Reads are live governor queries; writes accept "mode <0-3>",
-+ * "cap <0-63|255>" and "hooks <0|1>", or a bare number which sets the
++ * "cap <0-63|255>", "hooks <0|1>" and "chores on|off" (v5 kill switch for
++ * the unconditional periodic tick), or a bare number which sets the
 + * mode. cap 0xFF = uncapped; mode bit0 = RSSI-aware cap, bit1 = duty
 + * backoff. "hooks" flips the target RX-hook isolation switch at runtime
 + * (docs/10 bisect tool). */
@@ -639,13 +640,14 @@ index 9437d6987..10be7f256 100644
 +		      "mode=%u (bit0=rssi-cap bit1=duty-backoff)\n"
 +		      "cap=%u%s backoff=%u\n"
 +		      "effective=%u/63 (XmitPower on data frames)\n"
-+		      "avg_rssi=%u tx_window=%u rx_window=%u\n",
++		      "avg_rssi=%u tx_window=%u rx_window=%u\n"
++		      "chores=%u (1=periodic tick on, 0=kill switch off)\n",
 +		      be32_to_cpu(rsp.mode), be32_to_cpu(rsp.cap),
 +		      (be32_to_cpu(rsp.cap) == CUSTOM_TH_CAP_UNCAPPED) ?
 +			      " (uncapped)" : "",
 +		      be32_to_cpu(rsp.backoff), be32_to_cpu(rsp.effective),
 +		      be32_to_cpu(rsp.avg_rssi), be32_to_cpu(rsp.tx_window),
-+		      be32_to_cpu(rsp.rx_window));
++		      be32_to_cpu(rsp.rx_window), be32_to_cpu(rsp.chores));
 +	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
 +}
 +
@@ -680,6 +682,10 @@ index 9437d6987..10be7f256 100644
 +		if (a > 1)
 +			return -EINVAL;
 +		flags = a ? CUSTOM_TH_FLAG_HOOKS_ON : CUSTOM_TH_FLAG_HOOKS_OFF;
++	} else if (!strncmp(kbuf, "chores off", 10)) {
++		flags = CUSTOM_TH_FLAG_CHORES_OFF;
++	} else if (!strncmp(kbuf, "chores on", 9)) {
++		flags = CUSTOM_TH_FLAG_CHORES_ON;
 +	} else if (sscanf(kbuf, "%u %u", &a, &b) == 2) {
 +		if (a > 3 || (b > 0x3f && b != 0xff))
 +			return -EINVAL;
@@ -2406,7 +2412,7 @@ index 9437d6987..10be7f256 100644
  
  	priv->debug.debugfs_phy = debugfs_create_dir(KBUILD_MODNAME,
  					     priv->hw->wiphy->debugfsdir);
-@@ -509,6 +2585,66 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
+@@ -509,6 +2591,66 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
  			    priv, &fops_queue);
  	debugfs_create_file("debug", 0600, priv->debug.debugfs_phy,
  			    priv, &fops_debug);
@@ -2474,7 +2480,7 @@ index 9437d6987..10be7f256 100644
  	ath9k_cmn_debug_base_eeprom(priv->debug.debugfs_phy, priv->ah);
  	ath9k_cmn_debug_modal_eeprom(priv->debug.debugfs_phy, priv->ah);
 diff --git a/drivers/net/wireless/ath/ath9k/htc_drv_gpio.c b/drivers/net/wireless/ath/ath9k/htc_drv_gpio.c
-index ecb848b60..51666eff1 100644
+index ecb848b..51666ef 100644
 --- a/drivers/net/wireless/ath/ath9k/htc_drv_gpio.c
 +++ b/drivers/net/wireless/ath/ath9k/htc_drv_gpio.c
 @@ -223,12 +223,105 @@ void ath9k_htc_init_btcoex(struct ath9k_htc_priv *priv, char *product)
@@ -2601,7 +2607,7 @@ index ecb848b60..51666eff1 100644
  
  	return;
 diff --git a/drivers/net/wireless/ath/ath9k/htc_drv_init.c b/drivers/net/wireless/ath/ath9k/htc_drv_init.c
-index 3633f9eb2..acfdf0f9c 100644
+index 3633f9e..acfdf0f 100644
 --- a/drivers/net/wireless/ath/ath9k/htc_drv_init.c
 +++ b/drivers/net/wireless/ath/ath9k/htc_drv_init.c
 @@ -280,6 +280,18 @@ static void ath9k_multi_regread(void *hw_priv, u32 *addr,
@@ -2690,7 +2696,7 @@ index 3633f9eb2..acfdf0f9c 100644
  		pr_err("No USB devices found, driver not installed\n");
  		return -ENODEV;
 diff --git a/drivers/net/wireless/ath/ath9k/htc_drv_main.c b/drivers/net/wireless/ath/ath9k/htc_drv_main.c
-index 8a03bcc27..e65b0554c 100644
+index 8a03bcc..e65b055 100644
 --- a/drivers/net/wireless/ath/ath9k/htc_drv_main.c
 +++ b/drivers/net/wireless/ath/ath9k/htc_drv_main.c
 @@ -304,6 +304,13 @@ static int ath9k_htc_set_channel(struct ath9k_htc_priv *priv,
@@ -2708,7 +2714,7 @@ index 8a03bcc27..e65b0554c 100644
  	    !(hw->conf.flags & IEEE80211_CONF_OFFCHANNEL))
  		ath9k_htc_vif_reconfig(priv);
 diff --git a/drivers/net/wireless/ath/ath9k/wmi.c b/drivers/net/wireless/ath/ath9k/wmi.c
-index 805ad31ed..c0ecc102d 100644
+index 805ad31..c0ecc10 100644
 --- a/drivers/net/wireless/ath/ath9k/wmi.c
 +++ b/drivers/net/wireless/ath/ath9k/wmi.c
 @@ -83,6 +83,34 @@ static const char *wmi_cmd_to_name(enum wmi_cmd_id wmi_cmd)
@@ -2794,7 +2800,7 @@ index 805ad31ed..c0ecc102d 100644
  	mutex_unlock(&wmi->op_mutex);
  
  	return 0;
-@@ -367,3 +424,515 @@ int ath9k_wmi_cmd(struct wmi *wmi, enum wmi_cmd_id cmd_id,
+@@ -367,3 +424,515 @@ out:
  
  	return ret;
  }
@@ -3311,10 +3317,10 @@ index 805ad31ed..c0ecc102d 100644
 +	return 0;
 +}
 diff --git a/drivers/net/wireless/ath/ath9k/wmi.h b/drivers/net/wireless/ath/ath9k/wmi.h
-index 5c3b710b8..01b9a8e93 100644
+index 5c3b710..aa3acd1 100644
 --- a/drivers/net/wireless/ath/ath9k/wmi.h
 +++ b/drivers/net/wireless/ath/ath9k/wmi.h
-@@ -36,6 +36,142 @@ struct wmi_fw_version {
+@@ -36,6 +36,146 @@ struct wmi_fw_version {
  
  } __packed;
  
@@ -3363,7 +3369,7 @@ index 5c3b710b8..01b9a8e93 100644
 +/* CUSTOM BUILD v4 (thermal): heat governor control. No die-temperature
 + * sensor exists on the AR9271 - the firmware caps PA output power
 + * (descriptor XmitPower) by link quality plus an optional static cap and
-+ * an optional duty backoff. Reply is 28B, under the 64B reply budget. */
++ * an optional duty backoff. Reply is 32B, under the 64B reply budget. */
 +#define CUSTOM_TH_QUERY          0xFF   /* mode: query-only */
 +/* CUSTOM BUILD v4-fix: cap 0xFF now means UNCAP (docs/12 "cap 255 removes
 + * the cap" - the old firmware intercepted 0xFF as the query marker for both
@@ -3372,6 +3378,9 @@ index 5c3b710b8..01b9a8e93 100644
 +#define CUSTOM_TH_CAP_UNCAPPED   0xFF
 +#define CUSTOM_TH_FLAG_HOOKS_ON  0x1   /* set target custom_rx_hooks = 1 */
 +#define CUSTOM_TH_FLAG_HOOKS_OFF 0x2   /* set target custom_rx_hooks = 0 */
++/* CUSTOM BUILD v5: runtime kill switch for the unconditional chores tick */
++#define CUSTOM_TH_FLAG_CHORES_OFF 0x4
++#define CUSTOM_TH_FLAG_CHORES_ON  0x8
 +
 +struct wmi_custom_thermal_cmd {
 +	__be32 mode;   /* 0xFF = query; bit0 = RSSI cap, bit1 = duty backoff */
@@ -3388,6 +3397,7 @@ index 5c3b710b8..01b9a8e93 100644
 +	__be32 avg_rssi;   /* window-average RSSI (0 = no RX traffic yet) */
 +	__be32 tx_window;  /* TX rate-usage delta over the last 2s tick */
 +	__be32 rx_window;  /* RX frames over the last 2s tick */
++	__be32 chores;     /* v5: 1 = periodic chores tick enabled, 0 = off */
 +} __packed;
 +
 +/* CUSTOM BUILD v2: periodic telemetry event (target -> host) */
@@ -3457,7 +3467,7 @@ index 5c3b710b8..01b9a8e93 100644
  struct wmi_event_swba {
  	__be64 tsf;
  	u8 beacon_pending;
-@@ -113,6 +249,27 @@ enum wmi_cmd_id {
+@@ -113,6 +253,27 @@ enum wmi_cmd_id {
  	WMI_RX_STATS_CMDID,
  	WMI_BITRATE_MASK_CMDID,
  	WMI_REG_RMW_CMDID,
@@ -3485,7 +3495,7 @@ index 5c3b710b8..01b9a8e93 100644
  };
  
  enum wmi_event_id {
-@@ -123,6 +280,8 @@ enum wmi_event_id {
+@@ -123,6 +284,8 @@ enum wmi_event_id {
  	WMI_BMISS_EVENTID,
  	WMI_DELBA_EVENTID,
  	WMI_TXSTATUS_EVENTID,
@@ -3494,7 +3504,7 @@ index 5c3b710b8..01b9a8e93 100644
  };
  
  #define MAX_CMD_NUMBER 62
-@@ -158,6 +317,16 @@ struct wmi {
+@@ -158,6 +321,16 @@ struct wmi {
  	u8 *cmd_rsp_buf;
  	u32 cmd_rsp_len;
  	bool stopped;
@@ -3511,7 +3521,7 @@ index 5c3b710b8..01b9a8e93 100644
  
  	struct list_head pending_tx_events;
  	spinlock_t event_lock;
-@@ -178,6 +347,88 @@ struct wmi {
+@@ -178,6 +351,88 @@ struct wmi {
  
  };
  
@@ -3600,7 +3610,7 @@ index 5c3b710b8..01b9a8e93 100644
  struct wmi *ath9k_init_wmi(struct ath9k_htc_priv *priv);
  int ath9k_wmi_connect(struct htc_target *htc, struct wmi *wmi,
  		      enum htc_endpoint_id *wmi_ctrl_epid);
-@@ -185,6 +436,47 @@ int ath9k_wmi_cmd(struct wmi *wmi, enum wmi_cmd_id cmd_id,
+@@ -185,6 +440,47 @@ int ath9k_wmi_cmd(struct wmi *wmi, enum wmi_cmd_id cmd_id,
  		  u8 *cmd_buf, u32 cmd_len,
  		  u8 *rsp_buf, u32 rsp_len,
  		  u32 timeout);
@@ -3648,7 +3658,7 @@ index 5c3b710b8..01b9a8e93 100644
  void ath9k_wmi_event_tasklet(struct tasklet_struct *t);
  void ath9k_fatal_work(struct work_struct *work);
  void ath9k_wmi_event_drain(struct ath9k_htc_priv *priv);
-@@ -205,4 +497,86 @@ void ath9k_destroy_wmi(struct ath9k_htc_priv *priv);
+@@ -205,4 +501,86 @@ void ath9k_destroy_wmi(struct ath9k_htc_priv *priv);
  				    &cmd_rsp, sizeof(cmd_rsp), HZ*2);	\
  	} while (0)
  
