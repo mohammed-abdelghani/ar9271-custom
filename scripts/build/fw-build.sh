@@ -15,6 +15,7 @@ DL=$FW/toolchain/dl
 [ -d "$SRC" ] || { echo "FATAL: firmware sources not found at $SRC" >&2; exit 1; }
 
 # --- 1) sync the (already-patched) sources into the mirror ----------------
+mkdir -p "$FW"
 rsync -a "$SRC/" "$FW/"
 
 # --- 2) fetch toolchain tarballs from a stable mirror (kernel.org) --------

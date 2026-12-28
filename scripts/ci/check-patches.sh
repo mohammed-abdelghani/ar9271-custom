@@ -78,8 +78,16 @@ git -C "$WORK/drvroot" apply --check "$DRV_PATCH" \
 git -C "$WORK/drvroot" apply "$DRV_PATCH"
 
 echo "== driver: diff patched-upstream vs sources/ =="
-diff -r "$WORK/drvroot/drivers/net/wireless/ath" "$DRV_SRC" \
-	|| fail "sources/linux-6.12.116-ath9k differs from upstream+patch"
+# sources/ ships only the ath/ top-level files plus the ath9k/ subtree -
+# the sibling drivers (ath5k, ath10k, ...) are intentionally not included.
+UP_ATH="$WORK/drvroot/drivers/net/wireless/ath"
+diff -r "$UP_ATH/ath9k" "$DRV_SRC/ath9k" \
+	|| fail "sources ath9k/ differs from upstream+patch"
+for f in "$DRV_SRC"/*; do
+	[ -d "$f" ] && continue
+	cmp -s "$f" "$UP_ATH/$(basename "$f")" \
+		|| fail "ath/ top-level file differs or missing upstream: $(basename "$f")"
+done
 echo "driver: OK"
 
 echo "== patches match sources/: ALL OK =="

@@ -19,6 +19,7 @@ KDIR="${KDIR:-/lib/modules/$(uname -r)/build}"
 [ -d "$KDIR" ] || { echo "FATAL: kernel build tree not found ($KDIR) — install linux-headers-$(uname -r) or set KDIR" >&2; exit 1; }
 
 # sync the (already-patched) sources into the mirror
+mkdir -p "$B/driver/ath"
 rsync -a "$SRC/" "$B/driver/ath/"
 
 cp "$HERE/ath9k-htc.kbuild" "$ATH9K/Kbuild"
