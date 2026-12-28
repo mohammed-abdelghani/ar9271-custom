@@ -534,6 +534,9 @@ static a_int32_t ath_startrecv(struct ath_softc_tgt *sc)
 
 /* per-rate TX usage: incremented in rcRateSetseries() (ratectrl_11n_ln.c) */
 extern a_uint32_t custom_rate_usage[CUSTOM_RATE_USAGE_MAX];
+/* CUSTOM BUILD v4.3: rate-direction counters (ratectrl_11n_ln.c) */
+extern a_uint32_t custom_link_rate_down;
+extern a_uint32_t custom_link_rate_up;
 
 static a_uint32_t custom_tick_last_ms = 0;
 static a_uint32_t custom_uptime_ticks = 0;
@@ -2376,6 +2379,39 @@ static void handle_rate_usage_cmd(void *Context, A_UINT16 Command,
 		    (A_UINT8 *)&rsp, sizeof(rsp));
 }
 
+/* CUSTOM BUILD v4.3: link-quality diagnostics. Exposes the existing
+ * TX retry stats plus the new rate-direction counters. reset=1 clears
+ * the exposed counters after sampling them. */
+static void handle_linkdiag_cmd(void *Context, A_UINT16 Command,
+				A_UINT16 SeqNo, A_UINT8 *buffer,
+				a_int32_t Length)
+{
+	struct ath_softc_tgt *sc = (struct ath_softc_tgt *)Context;
+	WMI_CUSTOM_LINKDIAG_RSP rsp;
+	a_uint32_t reset = 0;
+
+	(void)Command;
+	if (buffer && Length >= (a_int32_t)sizeof(WMI_CUSTOM_LINKDIAG_CMD))
+		reset = adf_os_ntohl(((WMI_CUSTOM_LINKDIAG_CMD *)buffer)->reset);
+
+	rsp.tx_shortretry = adf_os_htonl(sc->sc_tx_stats.ast_tx_shortretry);
+	rsp.tx_longretry  = adf_os_htonl(sc->sc_tx_stats.ast_tx_longretry);
+	rsp.tx_xretries   = adf_os_htonl(sc->sc_tx_stats.ast_tx_xretries);
+	rsp.rate_down     = adf_os_htonl(custom_link_rate_down);
+	rsp.rate_up       = adf_os_htonl(custom_link_rate_up);
+
+	if (reset) {
+		sc->sc_tx_stats.ast_tx_shortretry = 0;
+		sc->sc_tx_stats.ast_tx_longretry = 0;
+		sc->sc_tx_stats.ast_tx_xretries = 0;
+		custom_link_rate_down = 0;
+		custom_link_rate_up = 0;
+	}
+
+	wmi_cmd_rsp(sc->tgt_wmi_handle, Command, SeqNo,
+		    (A_UINT8 *)&rsp, sizeof(rsp));
+}
+
 /* CUSTOM BUILD v2: firmware-side adaptive ANI control */
 static void handle_ani_auto_cmd(void *Context, A_UINT16 Command,
 				A_UINT16 SeqNo, A_UINT8 *buffer,
@@ -2814,6 +2850,7 @@ static WMI_DISPATCH_ENTRY Magpie_Sys_DispatchEntries[] =
 	{handle_auto_spec_cmd,        WMI_CUSTOM_AUTO_SPEC_CMDID,   0},
 	{handle_blackbox_cmd,         WMI_CUSTOM_BLACKBOX_CMDID,    0},
 	{handle_thermal_cmd,          WMI_CUSTOM_THERMAL_CMDID,     0},
+	{handle_linkdiag_cmd,         WMI_CUSTOM_LINKDIAG_CMDID,    0},
 };
 
 /*****************/

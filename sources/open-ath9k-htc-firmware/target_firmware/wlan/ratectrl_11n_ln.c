@@ -546,6 +546,15 @@ rcRateFind_ht(struct ath_softc_tgt *sc, struct atheros_node *pSib,
  * Incremented at series-build time - each entry counts one rate selection. */
 a_uint32_t custom_rate_usage[32] = { 0 };
 
+/* CUSTOM BUILD v4.3: link-quality counters (read via WMI_CUSTOM_LINKDIAG).
+ * rate_down/rate_up count completed data frames whose FINAL transmitted
+ * rate index (series.rix, lower = lower rate) fell/rose versus the
+ * previous completed frame. Single global peer view; adequate on the
+ * single-client AR9271. */
+a_uint32_t custom_link_rate_down = 0;
+a_uint32_t custom_link_rate_up = 0;
+static a_int32_t custom_link_last_rix = -1;
+
 static void
 rcRateSetseries(const RATE_TABLE_11N *pRateTable ,
                 struct ath_rc_series *series,
@@ -1163,6 +1172,18 @@ ath_rate_tx_complete_11n(struct ath_softc_tgt *sc,
 {
 	int finalTSIdx = ds->ds_txstat.ts_rate;
 	int tx_status = 0;
+
+	/* CUSTOM BUILD v4.3: rate direction counters for linkdiag */
+	if (ds->ds_txstat.ts_rate >= 0) {
+		a_int32_t rix = (a_int32_t) rcs[finalTSIdx].rix;
+		if (custom_link_last_rix >= 0) {
+			if (rix < custom_link_last_rix)
+				custom_link_rate_down++;
+			else if (rix > custom_link_last_rix)
+				custom_link_rate_up++;
+		}
+		custom_link_last_rix = rix;
+	}
 
 	if ((ds->ds_txstat.ts_status & HAL_TXERR_XRETRY) ||
 	    (ds->ds_txstat.ts_status & HAL_TXERR_FIFO) ||

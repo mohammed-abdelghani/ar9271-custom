@@ -797,3 +797,28 @@ int ath9k_wmi_blackbox(struct wmi *wmi, u32 page,
 		ent[i] = be32_to_cpu(rsp.ent[i]);
 	return 0;
 }
+
+/* CUSTOM BUILD v4.3: link-quality diagnostics (reset=1 clears target
+ * counters after sampling). */
+int ath9k_wmi_linkdiag(struct wmi *wmi, u32 reset,
+		       struct wmi_custom_linkdiag_rsp *out)
+{
+	struct wmi_custom_linkdiag_cmd cmd = { .reset = cpu_to_be32(reset) };
+	struct wmi_custom_linkdiag_rsp rsp;
+	int ret;
+
+	memset(&rsp, 0, sizeof(rsp));
+
+	ret = ath9k_wmi_cmd(wmi, WMI_CUSTOM_LINKDIAG_CMDID,
+			    (u8 *)&cmd, sizeof(cmd),
+			    (u8 *)&rsp, sizeof(rsp), HZ * 2);
+	if (ret)
+		return ret;
+
+	out->tx_shortretry = be32_to_cpu(rsp.tx_shortretry);
+	out->tx_longretry  = be32_to_cpu(rsp.tx_longretry);
+	out->tx_xretries   = be32_to_cpu(rsp.tx_xretries);
+	out->rate_down     = be32_to_cpu(rsp.rate_down);
+	out->rate_up       = be32_to_cpu(rsp.rate_up);
+	return 0;
+}

@@ -1514,6 +1514,60 @@ static const struct file_operations fops_blackbox = {
 	.llseek = default_llseek,
 };
 
+/* CUSTOM BUILD v4.3: link-quality diagnostics from the firmware:
+ * TX retry counters plus rate-direction events. Write "reset" (or 1)
+ * to clear the target counters after sampling. */
+static ssize_t read_file_linkdiag(struct file *file, char __user *user_buf,
+				  size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	struct wmi_custom_linkdiag_rsp rsp;
+	char buf[256];
+	unsigned int len = 0;
+	int ret;
+
+	ret = ath9k_wmi_linkdiag(priv->wmi, 0, &rsp);
+	if (ret)
+		return ret;
+
+	len += sprintf(buf + len,
+		       "link diagnostics (cumulative since boot / last reset)\n");
+	len += sprintf(buf + len, "tx_shortretry=%u\n", rsp.tx_shortretry);
+	len += sprintf(buf + len, "tx_longretry=%u\n", rsp.tx_longretry);
+	len += sprintf(buf + len, "tx_xretries=%u\n", rsp.tx_xretries);
+	len += sprintf(buf + len, "rate_down=%u\n", rsp.rate_down);
+	len += sprintf(buf + len, "rate_up=%u\n", rsp.rate_up);
+	len += sprintf(buf + len, "(write 1 to reset the counters)\n");
+
+	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
+}
+
+static ssize_t write_file_linkdiag(struct file *file,
+				   const char __user *user_buf,
+				   size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	struct wmi_custom_linkdiag_rsp rsp;
+	unsigned long val;
+	int ret;
+
+	ret = kstrtoul_from_user(user_buf, count, 0, &val);
+	if (ret)
+		return ret;
+	if (val != 1)
+		return -EINVAL;
+
+	return ath9k_wmi_linkdiag(priv->wmi, 1, &rsp) ?: count;
+}
+
+static const struct file_operations fops_linkdiag = {
+	.read = read_file_linkdiag,
+	.write = write_file_linkdiag,
+	.open = simple_open,
+	.owner = THIS_MODULE,
+	.llseek = default_llseek,
+};
+
 /* CUSTOM BUILD: live noise floor monitor + raw CCA threshold knob.
  * Read: chain-0 noise floor in signed dBm (AR_PHY_CCA bits 19..27).
  * Write: raw minCCA threshold byte (AR_PHY_CCA bits 0..7, signed dBm
@@ -2295,6 +2349,8 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
 			    priv, &fops_macfilter);
 	debugfs_create_file("thermal", 0600, priv->debug.debugfs_phy,
 			    priv, &fops_thermal);
+	debugfs_create_file("linkdiag", 0600, priv->debug.debugfs_phy,
+			    priv, &fops_linkdiag);
 
 	ath9k_cmn_debug_base_eeprom(priv->debug.debugfs_phy, priv->ah);
 	ath9k_cmn_debug_modal_eeprom(priv->debug.debugfs_phy, priv->ah);

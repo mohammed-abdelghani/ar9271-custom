@@ -179,6 +179,8 @@ typedef enum {
     WMI_CUSTOM_AUTO_SPEC_CMDID,
     WMI_CUSTOM_BLACKBOX_CMDID,
     WMI_CUSTOM_THERMAL_CMDID,
+    /* CUSTOM BUILD v4.3: link-quality diagnostics (matches driver wmi.h) */
+    WMI_CUSTOM_LINKDIAG_CMDID,
 } WMI_COMMAND_ID;
 
 /*
@@ -340,6 +342,22 @@ typedef PREPACK struct {
     A_UINT32 tx_window;  /* TX rate-usage delta over the last tick */
     A_UINT32 rx_window;  /* RX frames over the last tick */
 } POSTPACK WMI_CUSTOM_THERMAL_RSP;
+
+/*
+ * CUSTOM BUILD v4.3: linkdiag — TX retry counters plus rate-direction
+ * events, all cumulative since boot (or since the last reset=1 query).
+ */
+typedef PREPACK struct {
+    A_UINT32 reset;    /* 1 = clear the counters after reading */
+} POSTPACK WMI_CUSTOM_LINKDIAG_CMD;
+
+typedef PREPACK struct {
+    A_UINT32 tx_shortretry;
+    A_UINT32 tx_longretry;
+    A_UINT32 tx_xretries;
+    A_UINT32 rate_down;  /* completed frames whose final rate index fell */
+    A_UINT32 rate_up;    /* completed frames whose final rate index rose  */
+} POSTPACK WMI_CUSTOM_LINKDIAG_RSP;
 
 /*
  * Frame Types
