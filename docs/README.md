@@ -4,9 +4,9 @@ Bilingual documentation set (Arabic + English technical terms) for running this 
 `ath9k_htc` driver + **custom-built** firmware instead of the stock ones. The documentation is a chronological +
 thematic record of the whole engineering effort: what was built, how it was debugged, and what was measured.
 
-> **Current build state:** driver **v4.1** (`CONFIG_ATH_DEBUG` + noise-floor mask fix) · firmware **1.5**
-> (`htc_9271-1.dev.0.fw`, 51,144 B, 46 WMI commands) · final test suite **51 PASS / 2 documented FAILs** —
-> see [14](14-stability-pass-final-20261115.md).
+> **Current build state:** driver **v4.3** · firmware **1.5**
+> (`htc_9271-1.dev.0.fw`, 51,200 B, 51 WMI commands) · final test suite **53 PASS / 0 FAIL** —
+> see [14](14-stability-pass-final-20261115.md) and [18](18-v43-feature-batch.md).
 
 ## Index
 
@@ -28,6 +28,7 @@ thematic record of the whole engineering effort: what was built, how it was debu
 | 15 | [15-chip-diagrams-en.md](15-chip-diagrams-en.md) | EN | AR9271 chip diagrams (Mermaid): SoC blocks, USB endpoint map, TX/RX paths, WMI flow, memory map |
 | 16 | [16-chip-diagrams-ar.md](16-chip-diagrams-ar.md) | AR | نفس المخططات بالعربية |
 | 17 | [17-wmi-usb-engineering-case-study.md](17-wmi-usb-engineering-case-study.md) | AR | دراسة حالة متكاملة لمشكلة WMI/USB: الأعراض، منهجية الاكتشاف، السبب الجذري، الحل، واختبار منع التكرار |
+| 18 | [18-v43-feature-batch.md](18-v43-feature-batch.md) | AR | دفعة v4.3 — 12 ميزة جديدة + حل لغز تعطيل الإقلاع (حد `_bss_end` = 0x50DB20) |
 | — | `test-final-20261115.log` *(raw log — not distributed)* | — | Final suite result is recorded in [14](14-stability-pass-final-20261115.md) |
 
 > **Numbering note:** no `05` exists — that document was consolidated into `06` early in the project.
@@ -42,8 +43,8 @@ thematic record of the whole engineering effort: what was built, how it was debu
 | **USB ID** | `0cf3:1006` (reported name: `ATHEROS USB2.0 WLAN`) |
 | **Wireless** | 802.11b/g — marketing name "54 Mbps" — but officially HT20/HT40 **802.11n MCS 0-7** capable (proven live, [07](07-feature-port-roadmap.md)) |
 | **Antenna** | External detachable 4 dBi, RP-SMA |
-| **Linux driver** | `ath9k_htc` (in-tree) → custom build v4.1 |
-| **Firmware** | stock `htc_9271-1.4.0.fw` → custom v1.5 (`htc_9271-1.dev.0.fw`, 46 WMI commands) |
+| **Linux driver** | `ath9k_htc` (in-tree) → custom build v4.3 |
+| **Firmware** | stock `htc_9271-1.4.0.fw` → custom v1.5 (`htc_9271-1.dev.0.fw`, 51,200 B, 51 WMI commands) |
 | **Interface here** | `wlx001122334455` (MAC `00:11:22:33:44:55` — anonymized example values) |
 | **Kernel** | 6.12.117+deb13-amd64 (Debian) |
 
@@ -59,5 +60,6 @@ thematic record of the whole engineering effort: what was built, how it was debu
 4. [10 → 13](10-debug-session-log.md) — the debugging story: 4 failure classes → 64-byte WMI wedge root cause
 5. [12 → 14](12-thermal-batch.md) — thermal management + final stability pass with measurements
 6. [17](17-wmi-usb-engineering-case-study.md) — integrated case study: problem → discovery → fix → regression prevention
+7. [18](18-v43-feature-batch.md) — v4.3 batch: 12 new features + the dram `_bss_end` boot-brick autopsy
 
-Last updated: 2026-12-26
+Last updated: 2026-12-28
