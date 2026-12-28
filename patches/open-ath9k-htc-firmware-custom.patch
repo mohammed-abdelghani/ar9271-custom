@@ -166,7 +166,7 @@ index c6cb0db..d87da12 100755
  #define WMI_SVC_MSG_SIZE                1536    /* maximum size of any WMI control or event message */
  
 diff --git a/target_firmware/wlan/if_ath.c b/target_firmware/wlan/if_ath.c
-index f8dee47..16534d8 100755
+index f8dee47..58f8670 100755
 --- a/target_firmware/wlan/if_ath.c
 +++ b/target_firmware/wlan/if_ath.c
 @@ -159,12 +159,17 @@ static void ath_setcurmode(struct ath_softc_tgt *sc,
@@ -247,7 +247,7 @@ index f8dee47..16534d8 100755
  		adf_os_mem_copy(pData, buffer, Length);
  	}
  
-@@ -475,6 +515,460 @@ static a_int32_t ath_startrecv(struct ath_softc_tgt *sc)
+@@ -475,6 +515,588 @@ static a_int32_t ath_startrecv(struct ath_softc_tgt *sc)
  	return 0;
  }
  
@@ -269,7 +269,13 @@ index f8dee47..16534d8 100755
 +#define CUSTOM_MACFILTER_MAX     8
 +
 +/* per-rate TX usage: incremented in rcRateSetseries() (ratectrl_11n_ln.c) */
-+extern a_uint32_t custom_rate_usage[CUSTOM_RATE_USAGE_MAX];
++extern a_uint8_t custom_rate_usage[CUSTOM_RATE_USAGE_MAX];
++/* CUSTOM BUILD v4.3: rate-direction counters (ratectrl_11n_ln.c) */
++extern a_uint32_t custom_link_rate_down;
++extern a_uint32_t custom_link_rate_up;
++/* CUSTOM BUILD v4.3: per-rate pressure histogram (ratectrl_11n_ln.c) */
++extern a_uint16_t custom_ratehist_att[20];
++extern a_uint16_t custom_ratehist_err[20];
 +
 +static a_uint32_t custom_tick_last_ms = 0;
 +static a_uint32_t custom_uptime_ticks = 0;
@@ -301,6 +307,71 @@ index f8dee47..16534d8 100755
 +
 +static a_uint32_t custom_mf_dropped = 0;
 +static a_uint32_t custom_beacons_window = 0;
++/* CUSTOM BUILD v4.3: beacon-loss detector state */
++static a_uint32_t custom_beacons_total = 0;
++static a_uint32_t custom_bmiss_total = 0;
++static a_uint32_t custom_bmiss_window = 0;
++static a_uint32_t custom_bmiss_last_ms = 0;
++
++/* CUSTOM BUILD v4.3: auto-longdist adaptive ACK timeout. Runs its own
++ * unconditional RSSI window (the thermal window only fills when the
++ * RX hooks are on) and re-writes the AR_TIME_OUT ACK field directly -
++ * complementary to the host-side re-assert worker, which only fires
++ * while a manual ack_timeout override is set. */
++#define CUSTOM_AL_RSSI_LO_DEF   30
++#define CUSTOM_AL_RSSI_HI_DEF   40
++#define CUSTOM_AL_ACK_WEAK_DEF  200
++
++static a_uint8_t  custom_al_armed = 0;
++static a_uint32_t custom_al_rssi_lo = CUSTOM_AL_RSSI_LO_DEF;
++static a_uint32_t custom_al_rssi_hi = CUSTOM_AL_RSSI_HI_DEF;
++static a_uint32_t custom_al_ack_weak = CUSTOM_AL_ACK_WEAK_DEF;
++static a_uint8_t  custom_al_state = 0;    /* 0 = normal, 1 = weak link */
++static a_uint32_t custom_al_saved = 0;    /* ACK field restored on recovery */
++static a_uint32_t custom_al_last_ms = 0;
++static a_int32_t  custom_al_rssi_sum = 0;
++static a_uint32_t custom_al_frames = 0;
++static a_uint32_t custom_al_avg = 0;      /* last computed window avg */
++
++/* CUSTOM BUILD v4.3: firmware-side sticky registers. Entries are
++ * re-applied every CUSTOM_TICK_MS from the RX tasklet so ROM
++ * re-shadowing on doze/wake cannot revert them (the AR9271 ROM
++ * asynchronously rewrites e.g. AR_TIME_OUT; the host-side worker does
++ * the same job at 500ms granularity - sticky moves it on-target). */
++static struct {
++	a_uint32_t reg;
++	a_uint32_t mask;
++	a_uint32_t bits;
++} custom_sticky[WMI_CUSTOM_STICKY_MAX];
++static a_uint8_t  custom_sticky_count = 0;
++static a_uint32_t custom_sticky_last_ms = 0;
++
++static a_uint32_t custom_sticky_apply_one(a_uint32_t reg,
++					  a_uint32_t mask, a_uint32_t bits)
++{
++	a_uint32_t cur = ioread32_mac(reg);
++	a_uint32_t nw = (cur & ~mask) | (bits & mask);
++
++	if (nw != cur)
++		iowrite32_mac(reg, nw);
++	return nw;
++}
++
++static void custom_sticky_tick(void)
++{
++	a_uint32_t now = A_MS_TICKGET();
++	a_uint8_t i;
++
++	if (!custom_sticky_count)
++		return;
++	if (now - custom_sticky_last_ms < CUSTOM_TICK_MS)
++		return;
++	custom_sticky_last_ms = now;
++	for (i = 0; i < custom_sticky_count; i++)
++		custom_sticky_apply_one(custom_sticky[i].reg,
++					custom_sticky[i].mask,
++					custom_sticky[i].bits);
++}
 +
 +/* mini-NetFlow: per-MAC accounting (4 entries, u16 saturated) */
 +static a_uint8_t  custom_nfl_mac[4][6];
@@ -505,6 +576,24 @@ index f8dee47..16534d8 100755
 +{
 +	a_int32_t rssi;
 +
++	/* CUSTOM BUILD v4.3: beacon counting runs unconditionally (two
++	 * comparisons per frame) so beacon-loss stats work with the RX
++	 * hooks off; everything else stays gated below. */
++	if ((wh->i_fc[0] & 0x0c) == 0 && (wh->i_fc[0] & 0xf0) == 0x80) {
++		custom_beacons_total++;
++		custom_beacons_window++;
++	}
++
++	/* CUSTOM BUILD v4.3: unconditional RSSI accumulation for the
++	 * auto-longdist governor (same clamping as the thermal path). */
++	{
++		a_int32_t ar = rxstats->rs_rssi_combined;
++		if (ar < 0)
++			ar = 0;
++		custom_al_rssi_sum += ar;
++		custom_al_frames++;
++	}
++
 +	if (!custom_rx_hooks)
 +		return FALSE;   /* isolation: stock RX path only */
 +
@@ -527,11 +616,6 @@ index f8dee47..16534d8 100755
 +	custom_rssi_total++;
 +	custom_rssi_win_sum += rssi;   /* v4: thermal governor input */
 +
-+	/* v3: beacon counter */
-+	if ((wh->i_fc[0] & 0x0c) == 0 && (wh->i_fc[0] & 0xf0) == 0x80) {
-+		custom_beacons_window++;
-+	}
-+
 +	/* v3: mini-NetFlow accounting */
 +	{
 +		a_int8_t slot = custom_nfl_find(wh->i_addr1);
@@ -550,6 +634,48 @@ index f8dee47..16534d8 100755
 +	}
 +
 +	return custom_rx_filter_frame(wh);
++}
++
++/* CUSTOM BUILD v4.3: auto-longdist governor tick. Called from the RX
++ * tasklet on every pass; internally rate-limited to CUSTOM_TICK_MS and
++ * a no-op while disarmed. */
++static void custom_autold_tick(struct ath_softc_tgt *sc)
++{
++	a_uint32_t now = A_MS_TICKGET();
++	a_uint32_t reg;
++	a_int32_t avg;
++
++	if (!custom_al_armed)
++		return;
++	if (now - custom_al_last_ms < CUSTOM_TICK_MS)
++		return;
++	custom_al_last_ms = now;
++
++	if (!custom_al_frames) {
++		custom_al_rssi_sum = 0;
++		return;
++	}
++	avg = custom_al_rssi_sum / (a_int32_t)custom_al_frames;
++	custom_al_rssi_sum = 0;
++	custom_al_frames = 0;
++	custom_al_avg = (a_uint32_t)avg;
++
++	reg = ioread32_mac(0x8014);   /* AR_TIME_OUT */
++	if (custom_al_state == 0) {
++		if ((a_uint32_t)avg < custom_al_rssi_lo) {
++			custom_al_saved = reg & 0x00003FFF;
++			reg = (reg & ~0x00003FFF) |
++			      (custom_al_ack_weak & 0x00003FFF);
++			iowrite32_mac(0x8014, reg);
++			custom_al_state = 1;
++			custom_log_bb(10, custom_al_ack_weak);
++		}
++	} else if ((a_uint32_t)avg >= custom_al_rssi_hi) {
++		reg = (reg & ~0x00003FFF) | (custom_al_saved & 0x00003FFF);
++		iowrite32_mac(0x8014, reg);
++		custom_al_state = 0;
++		custom_log_bb(10, custom_al_saved);
++	}
 +}
 +
 +/* periodic chores, rate-limited by CUSTOM_TICK_MS; driven by the RX path
@@ -703,12 +829,14 @@ index f8dee47..16534d8 100755
 +	(void)evt;
 +	custom_rx_frames_window = 0;
 +	custom_phy_errs_window = 0;
++	custom_bmiss_window = 0;
++	custom_beacons_window = 0;
 +}
 +
  static void ath_tgt_rx_tasklet(TQUEUE_ARG data)
  {
  	struct ath_softc_tgt *sc  = (struct ath_softc_tgt *)data;
-@@ -484,6 +978,10 @@ static void ath_tgt_rx_tasklet(TQUEUE_ARG data)
+@@ -484,6 +1106,18 @@ static void ath_tgt_rx_tasklet(TQUEUE_ARG data)
  	struct ath_rx_status *rxstats;
  	adf_nbuf_t skb = ADF_NBUF_NULL;
  
@@ -716,10 +844,18 @@ index f8dee47..16534d8 100755
 +	if (custom_rx_hooks)
 +		custom_periodic_chores(sc, FALSE);
 +
++	/* CUSTOM BUILD v4.3: auto-longdist governor - runs regardless of
++	 * the RX hooks (it keeps its own unconditional RSSI window). */
++	custom_autold_tick(sc);
++
++	/* CUSTOM BUILD v4.3: sticky register re-apply (ROM re-shadow
++	 * protection, on-target equivalent of the host worker). */
++	custom_sticky_tick();
++
  	do {
  		bf = asf_tailq_first(&sc->sc_rxbuf);
  		if (bf == NULL) {
-@@ -511,6 +1009,31 @@ static void ath_tgt_rx_tasklet(TQUEUE_ARG data)
+@@ -511,6 +1145,31 @@ static void ath_tgt_rx_tasklet(TQUEUE_ARG data)
  
  		rxstats->rs_tstamp = ath_extend_tsf(sc, (u_int32_t)rxstats->rs_tstamp);
  
@@ -751,7 +887,7 @@ index f8dee47..16534d8 100755
  		HTC_SendMsg(sc->tgt_htc_handle, RX_ENDPOINT_ID, skb);
  		sc->sc_rx_stats.ast_rx_send++;
  
-@@ -1036,6 +1559,17 @@ adf_os_irq_resp_t ath_intr(adf_drv_handle_t hdl)
+@@ -1036,6 +1695,17 @@ adf_os_irq_resp_t ath_intr(adf_drv_handle_t hdl)
  				  sizeof(WMI_SWBA_EVENT));
  
  			ath_tx_draintxq(sc, txq);
@@ -769,7 +905,21 @@ index f8dee47..16534d8 100755
  		}
  
  		if (status & HAL_INT_RXORN)
-@@ -1682,6 +2216,490 @@ static void handle_echo_command(void *pContext, A_UINT16 Command,
+@@ -1088,6 +1758,13 @@ static void ath_bmiss_tasklet(TQUEUE_ARG data)
+ {
+ 	struct ath_softc_tgt *sc = (struct ath_softc_tgt *)data;
+ 
++	/* CUSTOM BUILD v4.3: beacon-loss detector - count every hardware
++	 * BMISS (only raised while associated) and leave a black-box mark. */
++	custom_bmiss_total++;
++	custom_bmiss_window++;
++	custom_bmiss_last_ms = A_MS_TICKGET();
++	custom_log_bb(9, custom_bmiss_total);
++
+ 	wmi_event(sc->tgt_wmi_handle, WMI_BMISS_EVENTID, NULL, 0);
+ }
+ 
+@@ -1682,6 +2359,712 @@ static void handle_echo_command(void *pContext, A_UINT16 Command,
  	wmi_cmd_rsp(pContext, WMI_ECHO_CMDID, SeqNo, buffer, Length);
  }
  
@@ -921,13 +1071,235 @@ index f8dee47..16534d8 100755
 +	if (buffer && Length >= (a_int32_t)sizeof(WMI_CUSTOM_RATE_USAGE_CMD))
 +		do_reset = (adf_os_ntohl(((WMI_CUSTOM_RATE_USAGE_CMD *)buffer)->reset) == 1);
 +
-+	for (i = 0; i < WMI_CUSTOM_RATE_USAGE_MAX; i++) {
-+		a_uint32_t c = custom_rate_usage[i];
-+		rsp.usage[i] = (a_uint8_t)(c > 255 ? 255 : c);
-+	}
++	for (i = 0; i < WMI_CUSTOM_RATE_USAGE_MAX; i++)
++		rsp.usage[i] = custom_rate_usage[i];
 +
 +	if (do_reset)
 +		adf_os_mem_set(custom_rate_usage, 0, sizeof(custom_rate_usage));
++
++	wmi_cmd_rsp(sc->tgt_wmi_handle, Command, SeqNo,
++		    (A_UINT8 *)&rsp, sizeof(rsp));
++}
++
++/* CUSTOM BUILD v4.3: link-quality diagnostics. Exposes the existing
++ * TX retry stats plus the new rate-direction counters. reset=1 clears
++ * the exposed counters after sampling them. */
++static void handle_linkdiag_cmd(void *Context, A_UINT16 Command,
++				A_UINT16 SeqNo, A_UINT8 *buffer,
++				a_int32_t Length)
++{
++	struct ath_softc_tgt *sc = (struct ath_softc_tgt *)Context;
++	WMI_CUSTOM_LINKDIAG_RSP rsp;
++	a_uint32_t reset = 0;
++
++	(void)Command;
++	if (buffer && Length >= (a_int32_t)sizeof(WMI_CUSTOM_LINKDIAG_CMD))
++		reset = adf_os_ntohl(((WMI_CUSTOM_LINKDIAG_CMD *)buffer)->reset);
++
++	rsp.tx_shortretry = adf_os_htonl(sc->sc_tx_stats.ast_tx_shortretry);
++	rsp.tx_longretry  = adf_os_htonl(sc->sc_tx_stats.ast_tx_longretry);
++	rsp.tx_xretries   = adf_os_htonl(sc->sc_tx_stats.ast_tx_xretries);
++	rsp.rate_down     = adf_os_htonl(custom_link_rate_down);
++	rsp.rate_up       = adf_os_htonl(custom_link_rate_up);
++
++	if (reset) {
++		sc->sc_tx_stats.ast_tx_shortretry = 0;
++		sc->sc_tx_stats.ast_tx_longretry = 0;
++		sc->sc_tx_stats.ast_tx_xretries = 0;
++		custom_link_rate_down = 0;
++		custom_link_rate_up = 0;
++	}
++
++	wmi_cmd_rsp(sc->tgt_wmi_handle, Command, SeqNo,
++		    (A_UINT8 *)&rsp, sizeof(rsp));
++}
++
++/* CUSTOM BUILD v4.3: beacon-loss detector query. reset=1 clears the
++ * counters after sampling (last_bmiss_ms is preserved). */
++static void handle_beacon_cmd(void *Context, A_UINT16 Command,
++			      A_UINT16 SeqNo, A_UINT8 *buffer,
++			      a_int32_t Length)
++{
++	struct ath_softc_tgt *sc = (struct ath_softc_tgt *)Context;
++	WMI_CUSTOM_BEACON_RSP rsp;
++	a_uint32_t reset = 0;
++
++	(void)Command;
++	if (buffer && Length >= (a_int32_t)sizeof(WMI_CUSTOM_BEACON_CMD))
++		reset = adf_os_ntohl(((WMI_CUSTOM_BEACON_CMD *)buffer)->reset);
++
++	rsp.beacons_total  = adf_os_htonl(custom_beacons_total);
++	rsp.beacons_window = adf_os_htonl(custom_beacons_window);
++	rsp.bmiss_total    = adf_os_htonl(custom_bmiss_total);
++	rsp.bmiss_window   = adf_os_htonl(custom_bmiss_window);
++	rsp.last_bmiss_ms  = adf_os_htonl(custom_bmiss_last_ms);
++
++	if (reset) {
++		custom_beacons_total = 0;
++		custom_beacons_window = 0;
++		custom_bmiss_total = 0;
++		custom_bmiss_window = 0;
++	}
++
++	wmi_cmd_rsp(sc->tgt_wmi_handle, Command, SeqNo,
++		    (A_UINT8 *)&rsp, sizeof(rsp));
++}
++
++/* CUSTOM BUILD v4.3: per-rate pressure histogram, paged at 8 entries
++ * per reply. reset=1 clears all counters after reading. */
++static void handle_ratehist_cmd(void *Context, A_UINT16 Command,
++				A_UINT16 SeqNo, A_UINT8 *buffer,
++				a_int32_t Length)
++{
++	struct ath_softc_tgt *sc = (struct ath_softc_tgt *)Context;
++	WMI_CUSTOM_RATEHIST_RSP rsp;
++	a_uint32_t page = 0, reset = 0, base, i;
++
++	(void)Command;
++	if (buffer && Length >= (a_int32_t)sizeof(WMI_CUSTOM_RATEHIST_CMD)) {
++		WMI_CUSTOM_RATEHIST_CMD *cmd = (WMI_CUSTOM_RATEHIST_CMD *)buffer;
++		page = adf_os_ntohl(cmd->page);
++		reset = adf_os_ntohl(cmd->reset);
++	}
++	if (page >= WMI_CUSTOM_RATEHIST_MAX / WMI_CUSTOM_RATEHIST_PAGE)
++		page = 0;
++
++	adf_os_mem_set(&rsp, 0, sizeof(rsp));
++	rsp.page = adf_os_htonl(page);
++	base = page * WMI_CUSTOM_RATEHIST_PAGE;
++	for (i = 0; i < WMI_CUSTOM_RATEHIST_PAGE; i++) {
++		a_uint32_t idx = base + i;
++		if (idx < WMI_CUSTOM_RATEHIST_MAX) {
++			rsp.att[i] = adf_os_htons(custom_ratehist_att[idx]);
++			rsp.err[i] = adf_os_htons(custom_ratehist_err[idx]);
++		}
++	}
++
++	if (reset) {
++		adf_os_mem_set(custom_ratehist_att, 0, sizeof(custom_ratehist_att));
++		adf_os_mem_set(custom_ratehist_err, 0, sizeof(custom_ratehist_err));
++	}
++
++	wmi_cmd_rsp(sc->tgt_wmi_handle, Command, SeqNo,
++		    (A_UINT8 *)&rsp, sizeof(rsp));
++}
++
++/* CUSTOM BUILD v4.3: auto-longdist governor control. enable: 0 =
++ * query, 1 = arm (0 threshold fields keep the defaults), 2 = disarm
++ * and restore the saved ACK field immediately. */
++static void handle_autold_cmd(void *Context, A_UINT16 Command,
++			      A_UINT16 SeqNo, A_UINT8 *buffer,
++			      a_int32_t Length)
++{
++	struct ath_softc_tgt *sc = (struct ath_softc_tgt *)Context;
++	WMI_CUSTOM_AUTOLD_RSP rsp;
++	a_uint32_t enable = 0, rssi_lo = 0, rssi_hi = 0, ack_weak = 0;
++	a_uint32_t reg;
++
++	(void)Command;
++	if (buffer && Length >= (a_int32_t)sizeof(WMI_CUSTOM_AUTOLD_CMD)) {
++		WMI_CUSTOM_AUTOLD_CMD *cmd = (WMI_CUSTOM_AUTOLD_CMD *)buffer;
++		enable   = adf_os_ntohl(cmd->enable);
++		rssi_lo  = adf_os_ntohl(cmd->rssi_lo);
++		rssi_hi  = adf_os_ntohl(cmd->rssi_hi);
++		ack_weak = adf_os_ntohl(cmd->ack_weak);
++	}
++
++	if (enable == 1) {
++		if (rssi_lo)
++			custom_al_rssi_lo = rssi_lo;
++		if (rssi_hi && rssi_hi > custom_al_rssi_lo)
++			custom_al_rssi_hi = rssi_hi;
++		else if (rssi_hi == custom_al_rssi_lo)
++			custom_al_rssi_hi = rssi_hi + 1;
++		if (ack_weak >= 1 && ack_weak <= 0x3FFF)
++			custom_al_ack_weak = ack_weak;
++		if (!custom_al_armed) {
++			custom_al_saved = ioread32_mac(0x8014) & 0x00003FFF;
++			custom_al_armed = 1;
++			custom_al_state = 0;
++			custom_al_last_ms = 0;
++		}
++	} else if (enable == 2) {
++		if (custom_al_armed && custom_al_state == 1) {
++			reg = ioread32_mac(0x8014);
++			reg = (reg & ~0x00003FFF) |
++			      (custom_al_saved & 0x00003FFF);
++			iowrite32_mac(0x8014, reg);
++		}
++		custom_al_armed = 0;
++		custom_al_state = 0;
++	}
++
++	reg = ioread32_mac(0x8014);
++	rsp.enable  = adf_os_htonl(custom_al_armed);
++	rsp.cur     = adf_os_htonl(reg & 0x00003FFF);
++	rsp.saved   = adf_os_htonl(custom_al_saved);
++	rsp.avg_rssi = adf_os_htonl(custom_al_avg);
++	rsp.state   = adf_os_htonl(custom_al_state);
++
++	wmi_cmd_rsp(sc->tgt_wmi_handle, Command, SeqNo,
++		    (A_UINT8 *)&rsp, sizeof(rsp));
++}
++
++/* CUSTOM BUILD v4.3: sticky register table. op: 0 = query, 1 = set
++ * (add or update by reg, applied immediately), 2 = delete by reg,
++ * 3 = clear all. reg is restricted to the 16-bit MAC space. */
++static void handle_stickyreg_cmd(void *Context, A_UINT16 Command,
++				 A_UINT16 SeqNo, A_UINT8 *buffer,
++				 a_int32_t Length)
++{
++	struct ath_softc_tgt *sc = (struct ath_softc_tgt *)Context;
++	WMI_CUSTOM_STICKYREG_RSP rsp;
++	a_uint32_t op = 0, reg = 0, mask = 0, bits = 0;
++	a_uint8_t i;
++
++	(void)Command;
++	if (buffer && Length >= (a_int32_t)sizeof(WMI_CUSTOM_STICKYREG_CMD)) {
++		WMI_CUSTOM_STICKYREG_CMD *cmd = (WMI_CUSTOM_STICKYREG_CMD *)buffer;
++		op   = adf_os_ntohl(cmd->op);
++		reg  = adf_os_ntohl(cmd->reg);
++		mask = adf_os_ntohl(cmd->mask);
++		bits = adf_os_ntohl(cmd->bits);
++	}
++
++	if (op == 1 && reg <= 0xFFFF && mask) {
++		/* set: update existing entry for this reg, else append */
++		for (i = 0; i < custom_sticky_count; i++) {
++			if (custom_sticky[i].reg == reg) {
++				custom_sticky[i].mask = mask;
++				custom_sticky[i].bits = bits;
++				break;
++			}
++		}
++		if (i == custom_sticky_count &&
++		    custom_sticky_count < WMI_CUSTOM_STICKY_MAX) {
++			custom_sticky[i].reg = reg;
++			custom_sticky[i].mask = mask;
++			custom_sticky[i].bits = bits;
++			custom_sticky_count++;
++		}
++		custom_sticky_apply_one(reg, mask, bits);
++		custom_sticky_last_ms = A_MS_TICKGET();
++	} else if (op == 2) {
++		for (i = 0; i < custom_sticky_count; i++) {
++			if (custom_sticky[i].reg == reg) {
++				custom_sticky[i] = custom_sticky[custom_sticky_count - 1];
++				custom_sticky_count--;
++				break;
++			}
++		}
++	} else if (op == 3) {
++		custom_sticky_count = 0;
++	}
++
++	adf_os_mem_set(&rsp, 0, sizeof(rsp));
++	rsp.count = adf_os_htonl(custom_sticky_count);
++	for (i = 0; i < custom_sticky_count; i++) {
++		rsp.ent[i].reg  = adf_os_htonl(custom_sticky[i].reg);
++		rsp.ent[i].mask = adf_os_htonl(custom_sticky[i].mask);
++		rsp.ent[i].bits = adf_os_htonl(custom_sticky[i].bits);
++	}
 +
 +	wmi_cmd_rsp(sc->tgt_wmi_handle, Command, SeqNo,
 +		    (A_UINT8 *)&rsp, sizeof(rsp));
@@ -1260,7 +1632,7 @@ index f8dee47..16534d8 100755
  static void handle_rc_state_change_cmd(void *Context, A_UINT16 Command,
  				       A_UINT16 SeqNo, A_UINT8 *buffer, a_int32_t Length)
  
-@@ -1781,6 +2799,21 @@ static WMI_DISPATCH_ENTRY Magpie_Sys_DispatchEntries[] =
+@@ -1781,6 +3164,26 @@ static WMI_DISPATCH_ENTRY Magpie_Sys_DispatchEntries[] =
  	{ath_rx_stats_tgt,            WMI_RX_STATS_CMDID,           0},
  	{ath_rc_mask_tgt,             WMI_BITRATE_MASK_CMDID,       0},
  	{ath_hal_reg_rmw_tgt,         WMI_REG_RMW_CMDID,            0},
@@ -1279,6 +1651,11 @@ index f8dee47..16534d8 100755
 +	{handle_auto_spec_cmd,        WMI_CUSTOM_AUTO_SPEC_CMDID,   0},
 +	{handle_blackbox_cmd,         WMI_CUSTOM_BLACKBOX_CMDID,    0},
 +	{handle_thermal_cmd,          WMI_CUSTOM_THERMAL_CMDID,     0},
++	{handle_linkdiag_cmd,         WMI_CUSTOM_LINKDIAG_CMDID,    0},
++	{handle_beacon_cmd,           WMI_CUSTOM_BEACON_CMDID,      0},
++	{handle_ratehist_cmd,         WMI_CUSTOM_RATEHIST_CMDID,    0},
++	{handle_autold_cmd,           WMI_CUSTOM_AUTOLD_CMDID,      0},
++	{handle_stickyreg_cmd,        WMI_CUSTOM_STICKYREG_CMDID,   0},
  };
  
  /*****************/
@@ -1366,10 +1743,10 @@ index b343637..cd616b4 100755
  
  #define VAP_TARGET_SIZE 12
 diff --git a/target_firmware/wlan/include/wmi.h b/target_firmware/wlan/include/wmi.h
-index 194c38e..b9e6b9b 100755
+index 194c38e..3543cf9 100755
 --- a/target_firmware/wlan/include/wmi.h
 +++ b/target_firmware/wlan/include/wmi.h
-@@ -163,8 +163,184 @@ typedef enum {
+@@ -163,8 +163,300 @@ typedef enum {
      WMI_RX_STATS_CMDID,
      WMI_BITRATE_MASK_CMDID,
      WMI_REG_RMW_CMDID,
@@ -1389,6 +1766,12 @@ index 194c38e..b9e6b9b 100755
 +    WMI_CUSTOM_AUTO_SPEC_CMDID,
 +    WMI_CUSTOM_BLACKBOX_CMDID,
 +    WMI_CUSTOM_THERMAL_CMDID,
++    /* CUSTOM BUILD v4.3: link-quality diagnostics (matches driver wmi.h) */
++    WMI_CUSTOM_LINKDIAG_CMDID,
++    WMI_CUSTOM_BEACON_CMDID,
++    WMI_CUSTOM_RATEHIST_CMDID,
++    WMI_CUSTOM_AUTOLD_CMDID,
++    WMI_CUSTOM_STICKYREG_CMDID,
  } WMI_COMMAND_ID;
  
 +/*
@@ -1551,10 +1934,120 @@ index 194c38e..b9e6b9b 100755
 +    A_UINT32 rx_window;  /* RX frames over the last tick */
 +} POSTPACK WMI_CUSTOM_THERMAL_RSP;
 +
++/*
++ * CUSTOM BUILD v4.3: linkdiag — TX retry counters plus rate-direction
++ * events, all cumulative since boot (or since the last reset=1 query).
++ */
++typedef PREPACK struct {
++    A_UINT32 reset;    /* 1 = clear the counters after reading */
++} POSTPACK WMI_CUSTOM_LINKDIAG_CMD;
++
++typedef PREPACK struct {
++    A_UINT32 tx_shortretry;
++    A_UINT32 tx_longretry;
++    A_UINT32 tx_xretries;
++    A_UINT32 rate_down;  /* completed frames whose final rate index fell */
++    A_UINT32 rate_up;    /* completed frames whose final rate index rose  */
++} POSTPACK WMI_CUSTOM_LINKDIAG_RSP;
++
++/*
++ * CUSTOM BUILD v4.3: beacon-loss detector. beacons_total counts every
++ * beacon frame seen on the RX path (independent of the RX hooks);
++ * bmiss_* counts hardware BMISS interrupts (the chip only raises these
++ * while associated, so a nonzero count implies a real association).
++ * last_bmiss_ms is the A_MS_TICKGET() timestamp of the most recent
++ * BMISS (0 = never since boot).
++ */
++typedef PREPACK struct {
++    A_UINT32 reset;    /* 1 = clear the counters after reading */
++} POSTPACK WMI_CUSTOM_BEACON_CMD;
++
++typedef PREPACK struct {
++    A_UINT32 beacons_total;
++    A_UINT32 beacons_window;
++    A_UINT32 bmiss_total;
++    A_UINT32 bmiss_window;
++    A_UINT32 last_bmiss_ms;
++} POSTPACK WMI_CUSTOM_BEACON_RSP;
++
++/*
++ * CUSTOM BUILD v4.3: per-rate pressure histogram. Counts completed
++ * data frames attributed to the FINAL transmitted rate index
++ * (series.rix / baseIndex space: 0-11 legacy CCK/OFDM, 12-19 =
++ * MCS0-7), split into attempts and frames that needed retries or
++ * failed. Paged at 8 entries so the reply stays well under the 64B
++ * wire boundary (36B payload).
++ */
++#define WMI_CUSTOM_RATEHIST_PAGE 8
++#define WMI_CUSTOM_RATEHIST_MAX  20
++
++typedef PREPACK struct {
++    A_UINT32 page;         /* 0..2 (MAX/PAGE rounded up); 0xFF = meta */
++    A_UINT32 reset;        /* 1 = clear all counters after reading     */
++} POSTPACK WMI_CUSTOM_RATEHIST_CMD;
++
++typedef PREPACK struct {
++    A_UINT32 page;
++    A_UINT16 att[WMI_CUSTOM_RATEHIST_PAGE];   /* frames completed at rate */
++    A_UINT16 err[WMI_CUSTOM_RATEHIST_PAGE];   /* of those, retried/failed */
++} POSTPACK WMI_CUSTOM_RATEHIST_RSP;
++
++/*
++ * CUSTOM BUILD v4.3: auto-longdist — firmware-adaptive ACK timeout.
++ * The governor watches the window-average RSSI (same clamped scale the
++ * thermal governor uses) and raises the AR_TIME_OUT ACK field to
++ * ack_weak while the link is weak, restoring the armed-time value
++ * once RSSI recovers above rssi_hi. enable: 0 = query, 1 = arm (uses
++ * the supplied thresholds; 0 fields keep defaults), 2 = disarm and
++ * restore the saved value immediately.
++ */
++typedef PREPACK struct {
++    A_UINT32 enable;
++    A_UINT32 rssi_lo;      /* avg RSSI below this -> raise ack timeout */
++    A_UINT32 rssi_hi;      /* avg RSSI above this -> restore saved    */
++    A_UINT32 ack_weak;     /* ACK field value used while link is weak */
++} POSTPACK WMI_CUSTOM_AUTOLD_CMD;
++
++typedef PREPACK struct {
++    A_UINT32 enable;       /* 0 = off, 1 = armed */
++    A_UINT32 cur;          /* current 0x8014 ACK field */
++    A_UINT32 saved;        /* value restored when the link recovers */
++    A_UINT32 avg_rssi;     /* last window-average RSSI (0 = no data)  */
++    A_UINT32 state;        /* 0 = normal, 1 = weak-link timeout active */
++} POSTPACK WMI_CUSTOM_AUTOLD_RSP;
++
++/*
++ * CUSTOM BUILD v4.3: firmware-side sticky registers. The AR9271 ROM
++ * re-shadows MAC registers on doze/wake cycles; sticky entries are
++ * re-applied by the firmware tick so protected fields (e.g. the
++ * AR_TIME_OUT ACK timeout) survive without the host polling worker.
++ * Each entry is {reg, mask, bits}: apply = (reg & ~mask) | (bits & mask).
++ * reg is restricted to the 16-bit MAC register space.
++ * Reply is kept at 3 entries so the payload stays under the 64B wire
++ * boundary (40B payload = ~52B on the wire).
++ */
++#define WMI_CUSTOM_STICKY_MAX 3
++
++typedef PREPACK struct {
++    A_UINT32 op;           /* 0 = query, 1 = set, 2 = delete, 3 = clear */
++    A_UINT32 reg;
++    A_UINT32 mask;
++    A_UINT32 bits;
++} POSTPACK WMI_CUSTOM_STICKYREG_CMD;
++
++typedef PREPACK struct {
++    A_UINT32 count;
++    struct {
++        A_UINT32 reg;
++        A_UINT32 mask;
++        A_UINT32 bits;
++    } ent[WMI_CUSTOM_STICKY_MAX];
++} POSTPACK WMI_CUSTOM_STICKYREG_RSP;
++
  /*
   * Frame Types
   */
-@@ -269,7 +445,9 @@ typedef enum {
+@@ -269,7 +561,9 @@ typedef enum {
      WMI_TXTO_EVENTID,
      WMI_BMISS_EVENTID,
      WMI_DELBA_EVENTID,
@@ -1565,7 +2058,7 @@ index 194c38e..b9e6b9b 100755
  } WMI_EVENT_ID;
  
  typedef PREPACK struct {
-@@ -304,4 +482,100 @@ struct register_rmw {
+@@ -304,4 +598,100 @@ struct register_rmw {
  }
  #endif
  
@@ -1667,16 +2160,35 @@ index 194c38e..b9e6b9b 100755
 +
  #endif /* _WMI_H_ */
 diff --git a/target_firmware/wlan/ratectrl_11n_ln.c b/target_firmware/wlan/ratectrl_11n_ln.c
-index bf4b945..560e012 100755
+index bf4b945..96759b1 100755
 --- a/target_firmware/wlan/ratectrl_11n_ln.c
 +++ b/target_firmware/wlan/ratectrl_11n_ln.c
-@@ -542,12 +542,20 @@ rcRateFind_ht(struct ath_softc_tgt *sc, struct atheros_node *pSib,
+@@ -542,12 +542,39 @@ rcRateFind_ht(struct ath_softc_tgt *sc, struct atheros_node *pSib,
  	return rate;
  }
  
 +/* CUSTOM BUILD v2: per-rate TX usage counters (read via WMI_CUSTOM_RATE_USAGE_CMDID).
-+ * Incremented at series-build time - each entry counts one rate selection. */
-+a_uint32_t custom_rate_usage[32] = { 0 };
++ * Incremented at series-build time - each entry counts one rate selection.
++ * u8 storage: the WMI reply already clamps each entry to 255, so the wider
++ * u32 counters were pure dram waste (the dram budget is the hard limit that
++ * bricks early boot when _bss_end crosses the ROM scratch boundary). */
++a_uint8_t custom_rate_usage[32] = { 0 };
++
++/* CUSTOM BUILD v4.3: link-quality counters (read via WMI_CUSTOM_LINKDIAG).
++ * rate_down/rate_up count completed data frames whose FINAL transmitted
++ * rate index (series.rix, lower = lower rate) fell/rose versus the
++ * previous completed frame. Single global peer view; adequate on the
++ * single-client AR9271. */
++a_uint32_t custom_link_rate_down = 0;
++a_uint32_t custom_link_rate_up = 0;
++static a_int32_t custom_link_last_rix = -1;
++
++/* CUSTOM BUILD v4.3: per-rate pressure histogram (read via
++ * WMI_CUSTOM_RATEHIST). Indexed by series.rix (baseIndex space,
++ * 0-19). att = completed frames, err = of those, frames that needed
++ * retries or failed outright. Saturating at 0xFFFF. */
++a_uint16_t custom_ratehist_att[20] = { 0 };
++a_uint16_t custom_ratehist_err[20] = { 0 };
 +
  static void
  rcRateSetseries(const RATE_TABLE_11N *pRateTable ,
@@ -1685,13 +2197,13 @@ index bf4b945..560e012 100755
  		A_BOOL rtsctsenable, A_UINT32 chainmask,int stbc)
  {
 +	/* CUSTOM BUILD v2: count this rate selection */
-+	if (rix < 32 && custom_rate_usage[rix] != 0xFFFFFFFF)
++	if (rix < 32 && custom_rate_usage[rix] != 0xFF)
 +		custom_rate_usage[rix]++;
 +
  	series->tries = tries;
  	series->flags = (rtsctsenable? ATH_RC_RTSCTS_FLAG : 0) |
  		(WLAN_RC_PHY_DS(pRateTable->info[rix].phy) ? ATH_RC_DS_FLAG : 0) |
-@@ -626,6 +634,26 @@ void rcRateFind_11n(struct ath_softc_tgt *sc, struct ath_node_target *an,
+@@ -626,6 +653,26 @@ void rcRateFind_11n(struct ath_softc_tgt *sc, struct ath_node_target *an,
  	A_UINT8 dot11Rate;
  	WLAN_PHY phy;
  
@@ -1718,3 +2230,32 @@ index bf4b945..560e012 100755
  	rix = rcRateFind_ht(sc, asn, pRateTable, (rcflag & ATH_RC_PROBE_ALLOWED) ? 1 : 0,
  			    isProbe);
  	nrix = rix;
+@@ -1143,6 +1190,28 @@ ath_rate_tx_complete_11n(struct ath_softc_tgt *sc,
+ 		tx_status = 1;
+ 	}
+ 
++	/* CUSTOM BUILD v4.3: rate direction counters for linkdiag */
++	if (ds->ds_txstat.ts_rate >= 0) {
++		a_int32_t rix = (a_int32_t) rcs[finalTSIdx].rix;
++		if (custom_link_last_rix >= 0) {
++			if (rix < custom_link_last_rix)
++				custom_link_rate_down++;
++			else if (rix > custom_link_last_rix)
++				custom_link_rate_up++;
++		}
++		custom_link_last_rix = rix;
++
++		/* CUSTOM BUILD v4.3: per-rate histogram */
++		if (rix >= 0 && rix < 20) {
++			if (custom_ratehist_att[rix] != 0xFFFF)
++				custom_ratehist_att[rix]++;
++			if ((ds->ds_txstat.ts_shortretry ||
++			     ds->ds_txstat.ts_longretry || tx_status) &&
++			    custom_ratehist_err[rix] != 0xFFFF)
++				custom_ratehist_err[rix]++;
++		}
++	}
++
+ 	rcUpdate_11n(sc, an,
+ 		     ds->ds_txstat.ts_antenna, finalTSIdx,
+ 		     tx_status, rcs, nframes , nbad,

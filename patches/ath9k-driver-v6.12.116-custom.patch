@@ -1,5 +1,5 @@
 diff --git a/drivers/net/wireless/ath/ath9k/hif_usb.h b/drivers/net/wireless/ath/ath9k/hif_usb.h
-index 02655ed..1d64e3d 100644
+index 02655ed4e..1d64e3db0 100644
 --- a/drivers/net/wireless/ath/ath9k/hif_usb.h
 +++ b/drivers/net/wireless/ath/ath9k/hif_usb.h
 @@ -51,12 +51,14 @@ extern int htc_use_dev_fw;
@@ -20,7 +20,7 @@ index 02655ed..1d64e3d 100644
  #define MAX_PKT_NUM_IN_TRANSFER 10
  
 diff --git a/drivers/net/wireless/ath/ath9k/htc.h b/drivers/net/wireless/ath/ath9k/htc.h
-index 6c33e89..7114b67 100644
+index 6c33e898b..31d5f00b1 100644
 --- a/drivers/net/wireless/ath/ath9k/htc.h
 +++ b/drivers/net/wireless/ath/ath9k/htc.h
 @@ -251,7 +251,11 @@ struct ath9k_vif_iter_data {
@@ -36,7 +36,7 @@ index 6c33e89..7114b67 100644
  #define ATH9K_HTC_MAX_TID 8
  
  enum tid_aggr_state {
-@@ -365,6 +369,48 @@ struct ath9k_debug {
+@@ -365,6 +369,57 @@ struct ath9k_debug {
  	struct ath_tx_stats tx_stats;
  	struct ath_rx_stats rx_stats;
  	struct ath_skbrx_stats skbrx_stats;
@@ -71,6 +71,9 @@ index 6c33e89..7114b67 100644
 +	u32 rc_num_tries, rc_num_rates;
 +	u32 baw_size;
 +	u32 ack_timeout;
++	/* CUSTOM BUILD v4.2: user-forced AR_TIME_OUT ACK field value
++	 * (0 = follow the platform's per-channel-config value) */
++	u32 ack_timeout_override;
 +	u32 freq_note_entries;
 +	u8 netflow_count;
 +	u8 netflow_macs[WMI_CUSTOM_NETFLOW_MAX][6];
@@ -82,26 +85,104 @@ index 6c33e89..7114b67 100644
 +	u32 spec_auto, spec_threshold, spec_active;
 +	u8 bb_head, bb_count, bb_page;
 +	u32 bb_ent[WMI_CUSTOM_BB_PER_PG];
++	/* CUSTOM BUILD v4.3: cached raw EEPROM/SEEPROM hex dump */
++	char *eep_dump;
++	unsigned int eep_dump_len;
++	struct mutex eep_mutex;
++	/* CUSTOM BUILD v4.3: cumulative MAC cycle-counter totals (airtime) */
++	u64 cc_cycles, cc_busy, cc_rx, cc_tx;
  };
  
  void ath9k_htc_get_et_strings(struct ieee80211_hw *hw,
+@@ -506,6 +561,7 @@ struct ath9k_htc_priv {
+ 	struct tasklet_struct swba_tasklet;
+ 	struct tasklet_struct rx_tasklet;
+ 	struct delayed_work ani_work;
++	struct delayed_work ack_timeout_wq;
+ 	struct tasklet_struct tx_failed_tasklet;
+ 	struct work_struct ps_work;
+ 	struct work_struct fatal_work;
+@@ -522,6 +578,10 @@ struct ath9k_htc_priv {
+ 	char led_name[32];
+ 	struct led_classdev led_cdev;
+ 	struct work_struct led_work;
++	/* CUSTOM BUILD v4.3: manual LED pattern engine (debugfs 'led') */
++	struct delayed_work led_pattern_work;
++	u32 led_pattern;
++	u32 led_phase;
+ #endif
+ 
+ 	int cabq;
+@@ -615,6 +675,8 @@ void ath9k_configure_leds(struct ath9k_htc_priv *priv);
+ void ath9k_init_leds(struct ath9k_htc_priv *priv);
+ void ath9k_deinit_leds(struct ath9k_htc_priv *priv);
+ void ath9k_led_work(struct work_struct *work);
++int ath9k_htc_led_pattern(struct ath9k_htc_priv *priv, const char *name);
++const char *ath9k_htc_led_pattern_name(struct ath9k_htc_priv *priv);
+ #else
+ static inline void ath9k_configure_leds(struct ath9k_htc_priv *priv)
+ {
+@@ -631,6 +693,18 @@ static inline void ath9k_deinit_leds(struct ath9k_htc_priv *priv)
+ static inline void ath9k_led_work(struct work_struct *work)
+ {
+ }
++
++static inline int ath9k_htc_led_pattern(struct ath9k_htc_priv *priv,
++					const char *name)
++{
++	return -EOPNOTSUPP;
++}
++
++static inline const char *ath9k_htc_led_pattern_name(
++		struct ath9k_htc_priv *priv)
++{
++	return "unsupported";
++}
+ #endif
+ 
+ int ath9k_htc_probe_device(struct htc_target *htc_handle, struct device *dev,
+@@ -643,11 +717,15 @@ int ath9k_htc_resume(struct htc_target *htc_handle);
+ #ifdef CONFIG_ATH9K_HTC_DEBUGFS
+ int ath9k_htc_init_debug(struct ath_hw *ah);
+ void ath9k_htc_deinit_debug(struct ath9k_htc_priv *priv);
++void ath9k_htc_apply_modparams(struct ath9k_htc_priv *priv);
+ #else
+ static inline int ath9k_htc_init_debug(struct ath_hw *ah) { return 0; };
+ static inline void ath9k_htc_deinit_debug(struct ath9k_htc_priv *priv)
+ {
+ }
++static inline void ath9k_htc_apply_modparams(struct ath9k_htc_priv *priv)
++{
++}
+ #endif /* CONFIG_ATH9K_HTC_DEBUGFS */
+ 
+ #endif /* HTC_H */
 diff --git a/drivers/net/wireless/ath/ath9k/htc_drv_debug.c b/drivers/net/wireless/ath/ath9k/htc_drv_debug.c
-index 9437d69..8f0960a 100644
+index 9437d6987..10be7f256 100644
 --- a/drivers/net/wireless/ath/ath9k/htc_drv_debug.c
 +++ b/drivers/net/wireless/ath/ath9k/htc_drv_debug.c
-@@ -15,6 +15,8 @@
+@@ -15,6 +15,10 @@
   */
  
  #include "htc.h"
 +#include "ani.h"
 +#include "ar9002_phy.h" /* CUSTOM BUILD: ANI-style PHY registers (AR_PHY_FIND_SIG*) */
++
++#define ACK_TIMEOUT_REASSERT_MS 500
  
  static ssize_t read_file_tgt_int_stats(struct file *file, char __user *user_buf,
  				       size_t count, loff_t *ppos)
-@@ -393,6 +395,1332 @@ static const struct file_operations fops_debug = {
+@@ -393,96 +397,2168 @@ static const struct file_operations fops_debug = {
  	.llseek = default_llseek,
  };
  
+-/* Ethtool support for get-stats */
+-#define AMKSTR(nm) #nm "_BE", #nm "_BK", #nm "_VI", #nm "_VO"
+-static const char ath9k_htc_gstrings_stats[][ETH_GSTRING_LEN] = {
+-	"tx_pkts_nic",
+-	"tx_bytes_nic",
+-	"rx_pkts_nic",
+-	"rx_bytes_nic",
 +/* CUSTOM BUILD v3-diag: host-side command-path health. Purely local (no WMI
 + * round trip): tx_seq_id/last_seq_id show whether the host kept ISSUING
 + * commands after the target stopped replying, cmd_timeouts counts every
@@ -144,17 +225,28 @@ index 9437d69..8f0960a 100644
 +		len += sprintf(buf + len,
 +			       "last_ok_rsp: %ums ago\n",
 +			       jiffies_to_msecs(jiffies - last_rsp));
-+
+ 
+-	AMKSTR(d_tx_pkts),
 +	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
 +}
-+
+ 
+-	"d_rx_crc_err",
+-	"d_rx_decrypt_crc_err",
+-	"d_rx_phy_err",
+-	"d_rx_mic_err",
+-	"d_rx_pre_delim_crc_err",
+-	"d_rx_post_delim_crc_err",
+-	"d_rx_decrypt_busy_err",
 +static const struct file_operations fops_wmi_diag = {
 +	.read = read_file_wmi_diag,
 +	.open = simple_open,
 +	.owner = THIS_MODULE,
 +	.llseek = default_llseek,
 +};
-+
+ 
+-	"d_rx_phyerr_radar",
+-	"d_rx_phyerr_ofdm_timing",
+-	"d_rx_phyerr_cck_timing",
 +/* CUSTOM BUILD: custom WMI ping round trip.
 + * Write an integer payload (e.g. "1234") to send WMI_CUSTOM_PING_CMDID to
 + * the target firmware; read back the last result (echo + target counter). */
@@ -215,21 +307,28 @@ index 9437d69..8f0960a 100644
 +
 +	return count;
 +}
-+
+ 
 +static const struct file_operations fops_custom_ping = {
 +	.read = read_file_custom_ping,
 +	.write = write_file_custom_ping,
 +	.open = simple_open,
 +	.owner = THIS_MODULE,
 +	.llseek = default_llseek,
-+};
-+
+ };
+-#define ATH9K_HTC_SSTATS_LEN ARRAY_SIZE(ath9k_htc_gstrings_stats)
+ 
+-void ath9k_htc_get_et_strings(struct ieee80211_hw *hw,
+-			      struct ieee80211_vif *vif,
+-			      u32 sset, u8 *data)
 +/* CUSTOM BUILD: runtime rate-control profile (WMI_CUSTOM_RC_PROFILE_CMDID).
 + * Write "1" (clean air) or "2" (noisy air); "0" just queries the target.
 + * Read shows the effective value the target answered with. */
 +static ssize_t read_file_rc_profile(struct file *file, char __user *user_buf,
 +				    size_t count, loff_t *ppos)
-+{
+ {
+-	if (sset == ETH_SS_STATS)
+-		memcpy(data, ath9k_htc_gstrings_stats,
+-		       sizeof(ath9k_htc_gstrings_stats));
 +	struct ath9k_htc_priv *priv = file->private_data;
 +	char buf[128];
 +	unsigned int len;
@@ -252,12 +351,17 @@ index 9437d69..8f0960a 100644
 +		      eff_step, eff_fixed, priv->debug.rc_num_tries,
 +		      priv->debug.rc_num_rates, priv->debug.rc_profile_count);
 +	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
-+}
-+
+ }
+ 
+-int ath9k_htc_get_et_sset_count(struct ieee80211_hw *hw,
+-				struct ieee80211_vif *vif, int sset)
 +static ssize_t write_file_rc_profile(struct file *file,
 +				     const char __user *user_buf,
 +				     size_t count, loff_t *ppos)
-+{
+ {
+-	if (sset == ETH_SS_STATS)
+-		return ATH9K_HTC_SSTATS_LEN;
+-	return 0;
 +	struct ath9k_htc_priv *priv = file->private_data;
 +	unsigned long val;
 +	u32 eff_step, eff_fixed;
@@ -282,8 +386,17 @@ index 9437d69..8f0960a 100644
 +	priv->debug.rc_profile_count++;
 +
 +	return count;
-+}
-+
+ }
+ 
+-#define STXBASE priv->debug.tx_stats
+-#define SRXBASE priv->debug.rx_stats
+-#define SKBTXBASE priv->debug.tx_stats
+-#define SKBRXBASE priv->debug.skbrx_stats
+-#define ASTXQ(a)					\
+-	data[i++] = STXBASE.a[IEEE80211_AC_BE];		\
+-	data[i++] = STXBASE.a[IEEE80211_AC_BK];		\
+-	data[i++] = STXBASE.a[IEEE80211_AC_VI];		\
+-	data[i++] = STXBASE.a[IEEE80211_AC_VO]
 +/* CUSTOM BUILD v3: runtime tries count (1..32; 0 = keep target default).
 + * Rates stay at the 4-series default (per-series runtime = future). */
 +static ssize_t read_file_rc_tries(struct file *file, char __user *user_buf,
@@ -294,7 +407,10 @@ index 9437d69..8f0960a 100644
 +	unsigned int len;
 +	u32 eff_step, eff_fixed, eff_tries, eff_rates;
 +	int ret;
-+
+ 
+-void ath9k_htc_get_et_stats(struct ieee80211_hw *hw,
+-			    struct ieee80211_vif *vif,
+-			    struct ethtool_stats *stats, u64 *data)
 +	ret = ath9k_wmi_rc_profile_v3(priv->wmi, 0, 0xFE, 0, 0,
 +				      &eff_step, &eff_fixed,
 +				      &eff_tries, &eff_rates);
@@ -312,30 +428,48 @@ index 9437d69..8f0960a 100644
 +static ssize_t write_file_rc_tries(struct file *file,
 +				   const char __user *user_buf,
 +				   size_t count, loff_t *ppos)
-+{
+ {
+-	struct ath9k_htc_priv *priv = hw->priv;
+-	int i = 0;
 +	struct ath9k_htc_priv *priv = file->private_data;
 +	unsigned long val;
 +	u32 eff_step, eff_fixed, eff_tries, eff_rates;
 +	int ret;
-+
+ 
+-	data[i++] = SKBTXBASE.skb_success;
+-	data[i++] = SKBTXBASE.skb_success_bytes;
+-	data[i++] = SKBRXBASE.skb_completed;
+-	data[i++] = SKBRXBASE.skb_completed_bytes;
 +	ret = kstrtoul_from_user(user_buf, count, 0, &val);
 +	if (ret)
 +		return ret;
-+
+ 
+-	ASTXQ(queue_stats);
 +	if (val > 32)
 +		return -EINVAL;
-+
+ 
+-	data[i++] = SRXBASE.crc_err;
+-	data[i++] = SRXBASE.decrypt_crc_err;
+-	data[i++] = SRXBASE.phy_err;
+-	data[i++] = SRXBASE.mic_err;
+-	data[i++] = SRXBASE.pre_delim_crc_err;
+-	data[i++] = SRXBASE.post_delim_crc_err;
+-	data[i++] = SRXBASE.decrypt_busy_err;
 +	ret = ath9k_wmi_rc_profile_v3(priv->wmi, 0, 0xFE, (u32)val, 0,
 +				      &eff_step, &eff_fixed,
 +				      &eff_tries, &eff_rates);
 +	if (ret)
 +		return ret;
-+
+ 
+-	data[i++] = SRXBASE.phy_err_stats[ATH9K_PHYERR_RADAR];
+-	data[i++] = SRXBASE.phy_err_stats[ATH9K_PHYERR_OFDM_TIMING];
+-	data[i++] = SRXBASE.phy_err_stats[ATH9K_PHYERR_CCK_TIMING];
 +	priv->debug.rc_num_tries = eff_tries;
 +	priv->debug.rc_num_rates = eff_rates;
 +	return count;
 +}
-+
+ 
+-	WARN_ON(i != ATH9K_HTC_SSTATS_LEN);
 +static const struct file_operations fops_rc_tries = {
 +	.read = read_file_rc_tries,
 +	.write = write_file_rc_tries,
@@ -379,12 +513,14 @@ index 9437d69..8f0960a 100644
 +		      eff_fixed == 0xff ? "auto" : "fixed",
 +		      priv->debug.rc_profile_count);
 +	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
-+}
-+
+ }
+ 
+-void ath9k_htc_deinit_debug(struct ath9k_htc_priv *priv)
 +static ssize_t write_file_rc_fixed(struct file *file,
 +				   const char __user *user_buf,
 +				   size_t count, loff_t *ppos)
-+{
+ {
+-	ath9k_cmn_spectral_deinit_debug(&priv->spec_priv);
 +	struct ath9k_htc_priv *priv = file->private_data;
 +	unsigned long val;
 +	u32 eff_step, eff_fixed;
@@ -409,8 +545,9 @@ index 9437d69..8f0960a 100644
 +	priv->debug.rc_profile_count++;
 +
 +	return count;
-+}
-+
+ }
+ 
+-int ath9k_htc_init_debug(struct ath_hw *ah)
 +static const struct file_operations fops_rc_fixed = {
 +	.read = read_file_rc_fixed,
 +	.write = write_file_rc_fixed,
@@ -424,7 +561,9 @@ index 9437d69..8f0960a 100644
 + * Write 0..63 to set; anything else just queries. */
 +static ssize_t read_file_txpower(struct file *file, char __user *user_buf,
 +				 size_t count, loff_t *ppos)
-+{
+ {
+-	struct ath_common *common = ath9k_hw_common(ah);
+-	struct ath9k_htc_priv *priv = common->priv;
 +	struct ath9k_htc_priv *priv = file->private_data;
 +	char buf[96];
 +	unsigned int len;
@@ -637,11 +776,22 @@ index 9437d69..8f0960a 100644
 +	ret = ath9k_wmi_longdist(priv->wmi, 0, &cur);
 +	if (ret)
 +		return ret;
++	/* CUSTOM BUILD v4.2: re-assert a live override before reporting so the
++	 * readback reflects the enforced value, not a ROM re-shadow. */
++	if (priv->debug.ack_timeout_override &&
++	    cur != priv->debug.ack_timeout_override) {
++		u32 fixed = 0;
++		if (!ath9k_wmi_longdist(priv->wmi,
++					priv->debug.ack_timeout_override, &fixed))
++			cur = fixed;
++	}
 +	priv->debug.ack_timeout = cur;
 +
 +	len = sprintf(buf, "ack_timeout=%u us (long-distance knob, max 0x3FFF)\n", cur);
 +	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
 +}
++
++static int ath9k_htc_ack_timeout_apply(struct ath9k_htc_priv *priv, u32 us);
 +
 +static ssize_t write_file_ack_timeout(struct file *file,
 +				      const char __user *user_buf,
@@ -649,27 +799,318 @@ index 9437d69..8f0960a 100644
 +{
 +	struct ath9k_htc_priv *priv = file->private_data;
 +	unsigned long val;
-+	u32 cur;
 +	int ret;
 +
 +	ret = kstrtoul_from_user(user_buf, count, 0, &val);
 +	if (ret)
 +		return ret;
 +
-+	if (val < 1 || val > 0x3FFF)
++	if (val > 0x3FFF)
 +		return -EINVAL;
 +
-+	ret = ath9k_wmi_longdist(priv->wmi, (u32)val, &cur);
-+	if (ret)
-+		return ret;
-+
-+	priv->debug.ack_timeout = cur;
-+	return count;
++	/* CUSTOM BUILD v4.2: writing 0 clears the platform-write override so
++	 * host register writes follow mac80211 again. */
++	ret = ath9k_htc_ack_timeout_apply(priv, (u32)val);
++	return ret ? ret : count;
 +}
 +
 +static const struct file_operations fops_ack_timeout = {
 +	.read = read_file_ack_timeout,
 +	.write = write_file_ack_timeout,
++	.open = simple_open,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
++/* CUSTOM BUILD v4.2: the AR9271 ROM re-shadows MAC registers (including
++ * AR_TIME_OUT) on target doze/wake cycles, so a one-shot debugfs write does
++ * not survive. While an ack_timeout override is set, re-assert it
++ * periodically through the WMI long-distance command. */
++static void ath9k_ack_timeout_reassert_work(struct work_struct *work)
++{
++	struct ath9k_htc_priv *priv =
++		container_of(work, struct ath9k_htc_priv, ack_timeout_wq.work);
++	u32 cur = 0, ovr = priv->debug.ack_timeout_override;
++
++	if (!ovr || !priv->wmi)
++		return;
++
++	ath9k_wmi_longdist(priv->wmi, ovr, &cur);
++	schedule_delayed_work(&priv->ack_timeout_wq,
++			      msecs_to_jiffies(ACK_TIMEOUT_REASSERT_MS));
++}
++
++/* CUSTOM BUILD v4.3: shared ack_timeout apply path — us=0 clears the
++ * override and stops the re-assert worker, us>0 writes via WMI, stores
++ * the override and (re)arms the worker. */
++static int ath9k_htc_ack_timeout_apply(struct ath9k_htc_priv *priv, u32 us)
++{
++	u32 cur;
++	int ret;
++
++	if (!us) {
++		priv->debug.ack_timeout_override = 0;
++		cancel_delayed_work_sync(&priv->ack_timeout_wq);
++		return 0;
++	}
++
++	ret = ath9k_wmi_longdist(priv->wmi, us, &cur);
++	if (ret)
++		return ret;
++
++	priv->debug.ack_timeout = cur;
++	priv->debug.ack_timeout_override = cur;
++	mod_delayed_work(system_wq, &priv->ack_timeout_wq,
++			 msecs_to_jiffies(ACK_TIMEOUT_REASSERT_MS));
++	return 0;
++}
++
++/* CUSTOM BUILD v4.3: module parameters that persist knob values across
++ * module reloads (insmod/modprobe options or /etc/modprobe.d). -1 (the
++ * default) leaves each knob at its firmware default. Applied once after
++ * probe via ath9k_htc_apply_modparams(). */
++static int param_ack_timeout = -1;
++module_param_named(ack_timeout, param_ack_timeout, int, 0444);
++MODULE_PARM_DESC(ack_timeout,
++		 "Initial long-distance ACK timeout in us (1..0x3FFF)");
++
++static int param_baw = -1;
++module_param_named(baw, param_baw, int, 0444);
++MODULE_PARM_DESC(baw, "Initial Block-ACK window size (1..64)");
++
++static int param_rc_profile = -1;
++module_param_named(rc_profile, param_rc_profile, int, 0444);
++MODULE_PARM_DESC(rc_profile, "Initial RC profile (1=clean-air, 2=noisy-air)");
++
++static int param_txpower = -1;
++module_param_named(txpower, param_txpower, int, 0444);
++MODULE_PARM_DESC(txpower, "Initial TX power index (0..63)");
++
++void ath9k_htc_apply_modparams(struct ath9k_htc_priv *priv)
++{
++	u32 eff_step, eff_fixed, eff_tries, eff_rates, eff;
++
++	if (!priv->wmi)
++		return;
++
++	if (param_ack_timeout > 0 && param_ack_timeout <= 0x3FFF)
++		ath9k_htc_ack_timeout_apply(priv, param_ack_timeout);
++	if (param_baw > 0)
++		ath9k_wmi_baw(priv->wmi, param_baw, &eff);
++	if (param_rc_profile >= 1 && param_rc_profile <= 2)
++		ath9k_wmi_rc_profile_v3(priv->wmi, param_rc_profile, 0xFE,
++					0, 0, &eff_step, &eff_fixed,
++					&eff_tries, &eff_rates);
++	if (param_txpower >= 0 && param_txpower <= 63)
++		ath9k_wmi_txpower(priv->wmi, param_txpower, &eff);
++}
++
++/* CUSTOM BUILD v4.3: named knob presets for field experiments.
++ *   longrange — long-distance links: big ACK timeout, max BAW, max TX
++ *               power, noisy-air RC profile.
++ *   noisy     — congested air: moderate ACK timeout, small BAW, noisy-air
++ *               RC profile.
++ *   clear     — drop the ack_timeout override only (other knobs keep
++ *               their current values). */
++static ssize_t read_file_profile(struct file *file, char __user *user_buf,
++				 size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	char buf[256];
++	unsigned int len;
++
++	len = sprintf(buf,
++		      "presets: longrange noisy clear\n"
++		      "current: ack_timeout=%u override=%u baw=%u txpower=%u "
++		      "rc(step=%u fixed=%u)\n",
++		      priv->debug.ack_timeout,
++		      priv->debug.ack_timeout_override,
++		      priv->debug.baw_size, priv->debug.tx_power,
++		      priv->debug.rc_profile_step_dn,
++		      priv->debug.rc_fixed_rate);
++	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
++}
++
++static ssize_t write_file_profile(struct file *file,
++				  const char __user *user_buf,
++				  size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	char buf[32];
++	u32 eff, eff_step, eff_fixed, eff_tries, eff_rates;
++	int ret;
++
++	if (count == 0 || count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, user_buf, count))
++		return -EFAULT;
++	buf[count] = '\0';
++	buf[strcspn(buf, "\n")] = '\0';
++
++	if (sysfs_streq(buf, "clear")) {
++		return ath9k_htc_ack_timeout_apply(priv, 0) ?: count;
++	}
++
++	if (sysfs_streq(buf, "longrange")) {
++		ret = ath9k_htc_ack_timeout_apply(priv, 300);
++		if (ret) return ret;
++		ath9k_wmi_baw(priv->wmi, 64, &eff);
++		priv->debug.baw_size = eff;
++		ath9k_wmi_txpower(priv->wmi, 63, &eff);
++		priv->debug.tx_power = eff;
++		ath9k_wmi_rc_profile_v3(priv->wmi, 2, 0xFE, 0, 0,
++					&eff_step, &eff_fixed, &eff_tries,
++					&eff_rates);
++		priv->debug.rc_profile_step_dn = eff_step;
++		priv->debug.rc_fixed_rate = eff_fixed;
++		priv->debug.rc_profile_count++;
++		return count;
++	}
++
++	if (sysfs_streq(buf, "noisy")) {
++		ret = ath9k_htc_ack_timeout_apply(priv, 100);
++		if (ret) return ret;
++		ath9k_wmi_baw(priv->wmi, 16, &eff);
++		priv->debug.baw_size = eff;
++		ath9k_wmi_rc_profile_v3(priv->wmi, 2, 0xFE, 0, 0,
++					&eff_step, &eff_fixed, &eff_tries,
++					&eff_rates);
++		priv->debug.rc_profile_step_dn = eff_step;
++		priv->debug.rc_fixed_rate = eff_fixed;
++		priv->debug.rc_profile_count++;
++		return count;
++	}
++
++	return -EINVAL;
++}
++
++static const struct file_operations fops_profile = {
++	.read = read_file_profile,
++	.write = write_file_profile,
++	.open = simple_open,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
++/* CUSTOM BUILD v4.3: raw EEPROM/SEEPROM dump through the nvram read path
++ * (each 16-bit word costs WMI register reads on HTC, so the text dump is
++ * built once and cached). Failed words print as "----". */
++static ssize_t read_file_eeprom(struct file *file, char __user *user_buf,
++				size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	struct ath_common *common = ath9k_hw_common(priv->ah);
++	unsigned int words_n = sizeof(struct ar5416_eeprom_4k) / sizeof(u16);
++	char *buf;
++	unsigned int len, i;
++	int j;
++
++	mutex_lock(&priv->debug.eep_mutex);
++	if (!priv->debug.eep_dump) {
++		buf = kmalloc(words_n * 8 + 128, GFP_KERNEL);
++		if (!buf) {
++			mutex_unlock(&priv->debug.eep_mutex);
++			return -ENOMEM;
++		}
++		len = sprintf(buf, "eeprom words 0..%u (SEEPROM base 0x2000)\n",
++			      words_n - 1);
++		for (i = 0; i < words_n; i += 8) {
++			len += sprintf(buf + len, "%04x:", i);
++			for (j = 0; j < 8 && i + j < words_n; j++) {
++				u16 w = 0;
++				if (common->bus_ops->eeprom_read(common, i + j, &w))
++					len += sprintf(buf + len, " %04x", w);
++				else
++					len += sprintf(buf + len, " ----");
++			}
++			len += sprintf(buf + len, "\n");
++		}
++		priv->debug.eep_dump = buf;
++		priv->debug.eep_dump_len = len;
++	}
++	len = priv->debug.eep_dump_len;
++	buf = priv->debug.eep_dump;
++	mutex_unlock(&priv->debug.eep_mutex);
++
++	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
++}
++
++static const struct file_operations fops_eeprom = {
++	.read = read_file_eeprom,
++	.open = simple_open,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
++/* CUSTOM BUILD v4.3: unified one-shot health/knob snapshot. Read-only and
++ * cheap — uses cached bookkeeping only, no WMI round trips. */
++static ssize_t read_file_status(struct file *file, char __user *user_buf,
++				size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	struct ath_hw *ah = priv->ah;
++	struct wmi *wmi = priv->wmi;
++	char buf[768];
++	unsigned int len = 0;
++	unsigned long flags;
++	u16 tx_seq, last_seq, fail_cmd, fail_seq;
++	u32 timeouts, rsp_count;
++	int fail_errno;
++	unsigned long last_rsp;
++
++	len += sprintf(buf + len, "fw_version=%u.%u custom_build=v4.3\n",
++		       priv->fw_version_major, priv->fw_version_minor);
++
++	if (ah && ah->curchan && ah->curchan->chan)
++		len += sprintf(buf + len, "channel=%u freq=%uMHz\n",
++			       ah->curchan->channel,
++			       ah->curchan->chan->center_freq / 1000);
++	else
++		len += sprintf(buf + len, "channel=none\n");
++
++	spin_lock_irqsave(&wmi->wmi_lock, flags);
++	tx_seq = wmi->tx_seq_id;
++	last_seq = wmi->last_seq_id;
++	timeouts = wmi->cmd_timeouts;
++	fail_cmd = wmi->last_fail_cmd_id;
++	fail_seq = wmi->last_fail_seq;
++	fail_errno = wmi->last_fail_errno;
++	last_rsp = wmi->last_rsp_jiffies;
++	rsp_count = wmi->rsp_count;
++	spin_unlock_irqrestore(&wmi->wmi_lock, flags);
++
++	len += sprintf(buf + len,
++		       "wmi: tx_seq_id=%u last_seq_id=%u cmd_timeouts=%u rsp_count=%u\n",
++		       tx_seq, last_seq, timeouts, rsp_count);
++	if (fail_cmd)
++		len += sprintf(buf + len,
++			       "last_fail: cmd=0x%04x seq=%u errno=%d\n",
++			       fail_cmd, fail_seq, fail_errno);
++	else
++		len += sprintf(buf + len, "last_fail: none\n");
++	if (last_rsp)
++		len += sprintf(buf + len, "last_ok_rsp: %ums ago\n",
++			       jiffies_to_msecs(jiffies - last_rsp));
++
++	len += sprintf(buf + len,
++		       "custom_ping: count=%lu pong=%u last_ms=%lu\n",
++		       priv->debug.custom_ping_count,
++		       priv->debug.custom_ping_pong,
++		       priv->debug.custom_ping_ms);
++
++	len += sprintf(buf + len,
++		       "knobs: ack_timeout=%u override=%u baw=%u txpower=%u rc(step=%u fixed=%u)\n",
++		       priv->debug.ack_timeout,
++		       priv->debug.ack_timeout_override,
++		       priv->debug.baw_size, priv->debug.tx_power,
++		       priv->debug.rc_profile_step_dn,
++		       priv->debug.rc_fixed_rate);
++
++	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
++}
++
++static const struct file_operations fops_status = {
++	.read = read_file_status,
 +	.open = simple_open,
 +	.owner = THIS_MODULE,
 +	.llseek = default_llseek,
@@ -862,7 +1303,7 @@ index 9437d69..8f0960a 100644
 +	 * displayed as "spectral", "spec-enable" as "baw", "ack-to" as "?"). */
 +	static const char * const names[] = { "(type-0)", "ani-step",
 +		"wd-strike", "freq-note", "spectral", "th-cap",
-+		"spec-enable", "baw", "ack-to" };
++		"spec-enable", "baw", "ack-to", "bmiss", "auto-ld" };
 +
 +	len += sprintf(buf + len,
 +		       "black box (page %u of 4, head=%u count=%u)\n",
@@ -912,6 +1353,346 @@ index 9437d69..8f0960a 100644
 +static const struct file_operations fops_blackbox = {
 +	.read = read_file_blackbox,
 +	.write = write_file_blackbox,
++	.open = simple_open,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
++/* CUSTOM BUILD v4.3: link-quality diagnostics from the firmware:
++ * TX retry counters plus rate-direction events. Write "reset" (or 1)
++ * to clear the target counters after sampling. */
++static ssize_t read_file_linkdiag(struct file *file, char __user *user_buf,
++				  size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	struct wmi_custom_linkdiag_rsp rsp;
++	char buf[256];
++	unsigned int len = 0;
++	int ret;
++
++	ret = ath9k_wmi_linkdiag(priv->wmi, 0, &rsp);
++	if (ret)
++		return ret;
++
++	len += sprintf(buf + len,
++		       "link diagnostics (cumulative since boot / last reset)\n");
++	len += sprintf(buf + len, "tx_shortretry=%u\n", rsp.tx_shortretry);
++	len += sprintf(buf + len, "tx_longretry=%u\n", rsp.tx_longretry);
++	len += sprintf(buf + len, "tx_xretries=%u\n", rsp.tx_xretries);
++	len += sprintf(buf + len, "rate_down=%u\n", rsp.rate_down);
++	len += sprintf(buf + len, "rate_up=%u\n", rsp.rate_up);
++	len += sprintf(buf + len, "(write 1 to reset the counters)\n");
++
++	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
++}
++
++static ssize_t write_file_linkdiag(struct file *file,
++				   const char __user *user_buf,
++				   size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	struct wmi_custom_linkdiag_rsp rsp;
++	unsigned long val;
++	int ret;
++
++	ret = kstrtoul_from_user(user_buf, count, 0, &val);
++	if (ret)
++		return ret;
++	if (val != 1)
++		return -EINVAL;
++
++	return ath9k_wmi_linkdiag(priv->wmi, 1, &rsp) ?: count;
++}
++
++static const struct file_operations fops_linkdiag = {
++	.read = read_file_linkdiag,
++	.write = write_file_linkdiag,
++	.open = simple_open,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
++/* CUSTOM BUILD v4.3: beacon-loss detector. beacons_* count beacon
++ * frames on the RX path; bmiss_* count hardware BMISS interrupts
++ * (only raised while associated). Write 1 to reset the counters. */
++static ssize_t read_file_beacon(struct file *file, char __user *user_buf,
++				size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	struct wmi_custom_beacon_rsp rsp;
++	char buf[256];
++	unsigned int len = 0;
++	int ret;
++
++	ret = ath9k_wmi_beacon(priv->wmi, 0, &rsp);
++	if (ret)
++		return ret;
++
++	len += sprintf(buf + len,
++		       "beacon-loss detector (cumulative since boot / last reset)\n");
++	len += sprintf(buf + len, "beacons_total=%u\n", rsp.beacons_total);
++	len += sprintf(buf + len, "beacons_window=%u\n", rsp.beacons_window);
++	len += sprintf(buf + len, "bmiss_total=%u\n", rsp.bmiss_total);
++	len += sprintf(buf + len, "bmiss_window=%u\n", rsp.bmiss_window);
++	len += sprintf(buf + len, "last_bmiss_ms=%u\n", rsp.last_bmiss_ms);
++	len += sprintf(buf + len, "(write 1 to reset the counters)\n");
++
++	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
++}
++
++static ssize_t write_file_beacon(struct file *file,
++				 const char __user *user_buf,
++				 size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	struct wmi_custom_beacon_rsp rsp;
++	unsigned long val;
++	int ret;
++
++	ret = kstrtoul_from_user(user_buf, count, 0, &val);
++	if (ret)
++		return ret;
++	if (val != 1)
++		return -EINVAL;
++
++	return ath9k_wmi_beacon(priv->wmi, 1, &rsp) ?: count;
++}
++
++static const struct file_operations fops_beacon = {
++	.read = read_file_beacon,
++	.write = write_file_beacon,
++	.open = simple_open,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
++/* CUSTOM BUILD v4.3: per-rate pressure histogram. Index space is the
++ * firmware baseIndex: 0-11 legacy CCK/OFDM, 12-19 = MCS0-7. att =
++ * completed frames, err = of those, frames that needed retries or
++ * failed. Write 1 to reset the target counters. */
++static ssize_t read_file_ratehist(struct file *file, char __user *user_buf,
++				  size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	char buf[640];
++	unsigned int len = 0;
++	u16 att[WMI_CUSTOM_RATEHIST_PAGE], err[WMI_CUSTOM_RATEHIST_PAGE];
++	u32 idx, page;
++	int ret;
++
++	len += sprintf(buf + len,
++		       "per-rate pressure histogram (index: att err)\n");
++	len += sprintf(buf + len,
++		       "(0-11 legacy CCK/OFDM, 12-19 = MCS0-7; "
++		       "err = retried or failed)\n");
++	for (page = 0;
++	     page < WMI_CUSTOM_RATEHIST_MAX / WMI_CUSTOM_RATEHIST_PAGE;
++	     page++) {
++		ret = ath9k_wmi_ratehist(priv->wmi, page, 0, att, err);
++		if (ret)
++			return ret;
++		for (idx = 0; idx < WMI_CUSTOM_RATEHIST_PAGE; idx++) {
++			u32 i = page * WMI_CUSTOM_RATEHIST_PAGE + idx;
++			len += sprintf(buf + len, "%2u: %5u %5u\n", i,
++				       att[idx], err[idx]);
++		}
++	}
++	len += sprintf(buf + len, "(write 1 to reset the counters)\n");
++
++	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
++}
++
++static ssize_t write_file_ratehist(struct file *file,
++				   const char __user *user_buf,
++				   size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	u16 att[WMI_CUSTOM_RATEHIST_PAGE], err[WMI_CUSTOM_RATEHIST_PAGE];
++	unsigned long val;
++	int ret;
++
++	ret = kstrtoul_from_user(user_buf, count, 0, &val);
++	if (ret)
++		return ret;
++	if (val != 1)
++		return -EINVAL;
++
++	/* reset applies globally; any page works, use page 0 */
++	ret = ath9k_wmi_ratehist(priv->wmi, 0, 1, att, err);
++	return ret ?: count;
++}
++
++static const struct file_operations fops_ratehist = {
++	.read = read_file_ratehist,
++	.write = write_file_ratehist,
++	.open = simple_open,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
++/* CUSTOM BUILD v4.3: auto-longdist adaptive ACK timeout. The firmware
++ * governor watches window-average RSSI and raises the AR_TIME_OUT ACK
++ * field while the link is weak, restoring the armed-time value on
++ * recovery. Write "on [rssi_lo rssi_hi ack_weak]" to arm (defaults
++ * 30/40/200), "off" to disarm and restore. */
++static ssize_t read_file_autold(struct file *file, char __user *user_buf,
++				size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	struct wmi_custom_autold_rsp rsp;
++	char buf[256];
++	unsigned int len = 0;
++	int ret;
++
++	ret = ath9k_wmi_autold(priv->wmi, 0, 0, 0, 0, &rsp);
++	if (ret)
++		return ret;
++
++	len += sprintf(buf + len,
++		       "auto-longdist adaptive ACK timeout\n");
++	len += sprintf(buf + len, "enable=%u cur=%u saved=%u\n",
++		       rsp.enable, rsp.cur, rsp.saved);
++	len += sprintf(buf + len, "avg_rssi=%u state=%u (0=normal 1=weak)\n",
++		       rsp.avg_rssi, rsp.state);
++	len += sprintf(buf + len,
++		       "(write 'on [rssi_lo rssi_hi ack_weak]' or 'off')\n");
++
++	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
++}
++
++static ssize_t write_file_autold(struct file *file,
++				 const char __user *user_buf,
++				 size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	char kbuf[64];
++	u32 enable = 0, lo = 0, hi = 0, weak = 0;
++	struct wmi_custom_autold_rsp rsp;
++	int ret;
++
++	if (count > sizeof(kbuf) - 1)
++		return -EINVAL;
++	if (copy_from_user(kbuf, user_buf, count))
++		return -EFAULT;
++	kbuf[count] = '\0';
++
++	if (!strncmp(kbuf, "on", 2) &&
++	    (kbuf[2] == '\0' || kbuf[2] == ' ' || kbuf[2] == '\n')) {
++		(void)sscanf(kbuf + 2, "%u %u %u", &lo, &hi, &weak);
++		enable = 1;
++	} else if (!strncmp(kbuf, "off", 3)) {
++		enable = 2;
++	} else {
++		return -EINVAL;
++	}
++	if (lo > 0xFF || hi > 0xFF || (weak && (weak < 1 || weak > 0x3FFF)))
++		return -EINVAL;
++
++	ret = ath9k_wmi_autold(priv->wmi, enable, lo, hi, weak, &rsp);
++	if (ret)
++		return ret;
++
++	return count;
++}
++
++static const struct file_operations fops_autold = {
++	.read = read_file_autold,
++	.write = write_file_autold,
++	.open = simple_open,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
++/* CUSTOM BUILD v4.3: firmware-side sticky registers. The firmware
++ * re-applies each entry every tick so ROM re-shadowing (doze/wake)
++ * cannot revert protected fields - the on-target equivalent of the
++ * host ack_timeout re-assert worker. Write "set <reg> <mask> <bits>",
++ * "del <reg>" or "clear"; numbers accept 0x hex or decimal. */
++static ssize_t read_file_sticky(struct file *file, char __user *user_buf,
++				size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	struct wmi_custom_stickyreg_rsp rsp;
++	char buf[384];
++	unsigned int len = 0;
++	u32 i;
++	int ret;
++
++	ret = ath9k_wmi_stickyreg(priv->wmi, 0, 0, 0, 0, &rsp);
++	if (ret)
++		return ret;
++
++	len += sprintf(buf + len,
++		       "firmware sticky registers (re-applied every tick)\n");
++	len += sprintf(buf + len, "count=%u (max %u)\n",
++		       rsp.count, WMI_CUSTOM_STICKY_MAX);
++	for (i = 0; i < rsp.count && i < WMI_CUSTOM_STICKY_MAX; i++)
++		len += sprintf(buf + len, "%u: reg=0x%04x mask=0x%08x bits=0x%08x\n",
++			       i, rsp.ent[i].reg, rsp.ent[i].mask,
++			       rsp.ent[i].bits);
++	len += sprintf(buf + len,
++		       "(write 'set <reg> <mask> <bits>', 'del <reg>', 'clear')\n");
++
++	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
++}
++
++static ssize_t write_file_sticky(struct file *file,
++				 const char __user *user_buf,
++				 size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	struct wmi_custom_stickyreg_rsp rsp;
++	char kbuf[96], *tok, *cur;
++	u32 op = 0, reg = 0, mask = 0, bits = 0;
++	int ret, n;
++
++	if (count > sizeof(kbuf) - 1)
++		return -EINVAL;
++	if (copy_from_user(kbuf, user_buf, count))
++		return -EFAULT;
++	kbuf[count] = '\0';
++
++	cur = kbuf;
++	tok = strsep(&cur, " \t\n");
++	if (!tok)
++		return -EINVAL;
++	if (!strcmp(tok, "set")) {
++		op = 1;
++		n = 0;
++		while ((tok = strsep(&cur, " \t\n")) && n < 3) {
++			unsigned long v;
++			if (kstrtoul(tok, 0, &v))
++				return -EINVAL;
++			if (n == 0) reg = v;
++			else if (n == 1) mask = v;
++			else bits = v;
++			n++;
++		}
++		if (n != 3 || !mask || reg > 0xFFFF)
++			return -EINVAL;
++	} else if (!strcmp(tok, "del")) {
++		unsigned long v;
++		op = 2;
++		tok = strsep(&cur, " \t\n");
++		if (!tok || kstrtoul(tok, 0, &v) || v > 0xFFFF)
++			return -EINVAL;
++		reg = v;
++	} else if (!strcmp(tok, "clear")) {
++		op = 3;
++	} else {
++		return -EINVAL;
++	}
++
++	ret = ath9k_wmi_stickyreg(priv->wmi, op, reg, mask, bits, &rsp);
++	if (ret)
++		return ret;
++
++	return count;
++}
++
++static const struct file_operations fops_sticky = {
++	.read = read_file_sticky,
++	.write = write_file_sticky,
 +	.open = simple_open,
 +	.owner = THIS_MODULE,
 +	.llseek = default_llseek,
@@ -995,6 +1776,104 @@ index 9437d69..8f0960a 100644
 +	}
 +	return -EIO;
 +}
++
++/* CUSTOM BUILD v4.3: CCA/airtime busy sampling via the MAC cycle counters
++ * (AR_MIBC freeze + AR_CCCNT/AR_RCCNT/AR_RFCNT/AR_TFCNT — the same
++ * registers ath_hw_cycle_counters_update() uses for survey). Each read
++ * freezes, snapshots, clears and unfreezes, so it reports the window
++ * since the previous read; cumulative totals live in priv->debug. */
++static ssize_t read_file_airtime(struct file *file, char __user *user_buf,
++				 size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	char buf[384];
++	unsigned int len;
++	u32 cyc = 0, busy = 0, rx = 0, tx = 0;
++	int ret = 0, r;
++
++	r = dbg_reg_write(priv, AR_MIBC, AR_MIBC_FMC);
++	if (r) ret = r;
++	r = dbg_reg_read(priv, AR_CCCNT, &cyc);  if (r && !ret) ret = r;
++	r = dbg_reg_read(priv, AR_RCCNT, &busy); if (r && !ret) ret = r;
++	r = dbg_reg_read(priv, AR_RFCNT, &rx);   if (r && !ret) ret = r;
++	r = dbg_reg_read(priv, AR_TFCNT, &tx);   if (r && !ret) ret = r;
++
++	/* clear window counters (best effort even after a read failure) */
++	dbg_reg_write(priv, AR_CCCNT, 0);
++	dbg_reg_write(priv, AR_RCCNT, 0);
++	dbg_reg_write(priv, AR_RFCNT, 0);
++	dbg_reg_write(priv, AR_TFCNT, 0);
++	dbg_reg_write(priv, AR_MIBC, 0);
++
++	if (ret)
++		return ret;
++
++	priv->debug.cc_cycles += cyc;
++	priv->debug.cc_busy += busy;
++	priv->debug.cc_rx += rx;
++	priv->debug.cc_tx += tx;
++
++	len = sprintf(buf,
++		      "airtime window: busy=%u%% rx_frames=%u tx_frames=%u cycles=%u\n",
++		      cyc ? busy * 100 / cyc : 0, rx, tx, cyc);
++	len += sprintf(buf + len,
++		       "totals: busy=%llu%% rx=%llu tx=%llu cycles=%llu\n",
++		       priv->debug.cc_cycles ?
++		       (unsigned long long)(priv->debug.cc_busy * 100 /
++					     priv->debug.cc_cycles) : 0,
++		       (unsigned long long)priv->debug.cc_rx,
++		       (unsigned long long)priv->debug.cc_tx,
++		       (unsigned long long)priv->debug.cc_cycles);
++	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
++}
++
++static const struct file_operations fops_airtime = {
++	.read = read_file_airtime,
++	.open = simple_open,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
++
++/* CUSTOM BUILD v4.3: manual LED pattern control. Write one of
++ * auto|off|on|slow|fast|double; 'auto' hands the GPIO back to the
++ * mac80211 LED trigger. */
++static ssize_t read_file_led(struct file *file, char __user *user_buf,
++			     size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	char buf[96];
++	unsigned int len;
++
++	len = sprintf(buf, "patterns: auto off on slow fast double\ncurrent: %s\n",
++		      ath9k_htc_led_pattern_name(priv));
++	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
++}
++
++static ssize_t write_file_led(struct file *file, const char __user *user_buf,
++			      size_t count, loff_t *ppos)
++{
++	struct ath9k_htc_priv *priv = file->private_data;
++	char buf[24];
++	int ret;
++
++	if (count == 0 || count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, user_buf, count))
++		return -EFAULT;
++	buf[count] = '\0';
++	buf[strcspn(buf, "\n")] = '\0';
++
++	ret = ath9k_htc_led_pattern(priv, buf);
++	return ret ? ret : count;
++}
++
++static const struct file_operations fops_led = {
++	.read = read_file_led,
++	.write = write_file_led,
++	.open = simple_open,
++	.owner = THIS_MODULE,
++	.llseek = default_llseek,
++};
 +
 +static ssize_t read_file_nf(struct file *file, char __user *user_buf,
 +			    size_t count, loff_t *ppos)
@@ -1428,10 +2307,106 @@ index 9437d69..8f0960a 100644
 +	.llseek = default_llseek,
 +};
 +
- /* Ethtool support for get-stats */
- #define AMKSTR(nm) #nm "_BE", #nm "_BK", #nm "_VI", #nm "_VO"
- static const char ath9k_htc_gstrings_stats[][ETH_GSTRING_LEN] = {
-@@ -509,6 +1837,46 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
++/* Ethtool support for get-stats */
++#define AMKSTR(nm) #nm "_BE", #nm "_BK", #nm "_VI", #nm "_VO"
++static const char ath9k_htc_gstrings_stats[][ETH_GSTRING_LEN] = {
++	"tx_pkts_nic",
++	"tx_bytes_nic",
++	"rx_pkts_nic",
++	"rx_bytes_nic",
++
++	AMKSTR(d_tx_pkts),
++
++	"d_rx_crc_err",
++	"d_rx_decrypt_crc_err",
++	"d_rx_phy_err",
++	"d_rx_mic_err",
++	"d_rx_pre_delim_crc_err",
++	"d_rx_post_delim_crc_err",
++	"d_rx_decrypt_busy_err",
++
++	"d_rx_phyerr_radar",
++	"d_rx_phyerr_ofdm_timing",
++	"d_rx_phyerr_cck_timing",
++
++};
++#define ATH9K_HTC_SSTATS_LEN ARRAY_SIZE(ath9k_htc_gstrings_stats)
++
++void ath9k_htc_get_et_strings(struct ieee80211_hw *hw,
++			      struct ieee80211_vif *vif,
++			      u32 sset, u8 *data)
++{
++	if (sset == ETH_SS_STATS)
++		memcpy(data, ath9k_htc_gstrings_stats,
++		       sizeof(ath9k_htc_gstrings_stats));
++}
++
++int ath9k_htc_get_et_sset_count(struct ieee80211_hw *hw,
++				struct ieee80211_vif *vif, int sset)
++{
++	if (sset == ETH_SS_STATS)
++		return ATH9K_HTC_SSTATS_LEN;
++	return 0;
++}
++
++#define STXBASE priv->debug.tx_stats
++#define SRXBASE priv->debug.rx_stats
++#define SKBTXBASE priv->debug.tx_stats
++#define SKBRXBASE priv->debug.skbrx_stats
++#define ASTXQ(a)					\
++	data[i++] = STXBASE.a[IEEE80211_AC_BE];		\
++	data[i++] = STXBASE.a[IEEE80211_AC_BK];		\
++	data[i++] = STXBASE.a[IEEE80211_AC_VI];		\
++	data[i++] = STXBASE.a[IEEE80211_AC_VO]
++
++void ath9k_htc_get_et_stats(struct ieee80211_hw *hw,
++			    struct ieee80211_vif *vif,
++			    struct ethtool_stats *stats, u64 *data)
++{
++	struct ath9k_htc_priv *priv = hw->priv;
++	int i = 0;
++
++	data[i++] = SKBTXBASE.skb_success;
++	data[i++] = SKBTXBASE.skb_success_bytes;
++	data[i++] = SKBRXBASE.skb_completed;
++	data[i++] = SKBRXBASE.skb_completed_bytes;
++
++	ASTXQ(queue_stats);
++
++	data[i++] = SRXBASE.crc_err;
++	data[i++] = SRXBASE.decrypt_crc_err;
++	data[i++] = SRXBASE.phy_err;
++	data[i++] = SRXBASE.mic_err;
++	data[i++] = SRXBASE.pre_delim_crc_err;
++	data[i++] = SRXBASE.post_delim_crc_err;
++	data[i++] = SRXBASE.decrypt_busy_err;
++
++	data[i++] = SRXBASE.phy_err_stats[ATH9K_PHYERR_RADAR];
++	data[i++] = SRXBASE.phy_err_stats[ATH9K_PHYERR_OFDM_TIMING];
++	data[i++] = SRXBASE.phy_err_stats[ATH9K_PHYERR_CCK_TIMING];
++
++	WARN_ON(i != ATH9K_HTC_SSTATS_LEN);
++}
++
++void ath9k_htc_deinit_debug(struct ath9k_htc_priv *priv)
++{
++	cancel_delayed_work_sync(&priv->ack_timeout_wq);
++	kfree(priv->debug.eep_dump);
++	mutex_destroy(&priv->debug.eep_mutex);
++	ath9k_cmn_spectral_deinit_debug(&priv->spec_priv);
++}
++
++int ath9k_htc_init_debug(struct ath_hw *ah)
++{
++	struct ath_common *common = ath9k_hw_common(ah);
++	struct ath9k_htc_priv *priv = common->priv;
++
++	INIT_DELAYED_WORK(&priv->ack_timeout_wq, ath9k_ack_timeout_reassert_work);
++	mutex_init(&priv->debug.eep_mutex);
+ 
+ 	priv->debug.debugfs_phy = debugfs_create_dir(KBUILD_MODNAME,
+ 					     priv->hw->wiphy->debugfsdir);
+@@ -509,6 +2585,66 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
  			    priv, &fops_queue);
  	debugfs_create_file("debug", 0600, priv->debug.debugfs_phy,
  			    priv, &fops_debug);
@@ -1439,6 +2414,16 @@ index 9437d69..8f0960a 100644
 +			    priv, &fops_custom_ping);
 +	debugfs_create_file("wmi_diag", 0400, priv->debug.debugfs_phy,
 +			    priv, &fops_wmi_diag);
++	debugfs_create_file("status", 0400, priv->debug.debugfs_phy,
++			    priv, &fops_status);
++	debugfs_create_file("profile", 0600, priv->debug.debugfs_phy,
++			    priv, &fops_profile);
++	debugfs_create_file("eeprom", 0400, priv->debug.debugfs_phy,
++			    priv, &fops_eeprom);
++	debugfs_create_file("airtime", 0400, priv->debug.debugfs_phy,
++			    priv, &fops_airtime);
++	debugfs_create_file("led", 0600, priv->debug.debugfs_phy,
++			    priv, &fops_led);
 +	debugfs_create_file("rc_profile", 0600, priv->debug.debugfs_phy,
 +			    priv, &fops_rc_profile);
 +	debugfs_create_file("rc_tries", 0600, priv->debug.debugfs_phy,
@@ -1475,14 +2460,228 @@ index 9437d69..8f0960a 100644
 +			    priv, &fops_macfilter);
 +	debugfs_create_file("thermal", 0600, priv->debug.debugfs_phy,
 +			    priv, &fops_thermal);
++	debugfs_create_file("linkdiag", 0600, priv->debug.debugfs_phy,
++			    priv, &fops_linkdiag);
++	debugfs_create_file("beacon", 0600, priv->debug.debugfs_phy,
++			    priv, &fops_beacon);
++	debugfs_create_file("ratehist", 0600, priv->debug.debugfs_phy,
++			    priv, &fops_ratehist);
++	debugfs_create_file("autold", 0600, priv->debug.debugfs_phy,
++			    priv, &fops_autold);
++	debugfs_create_file("sticky", 0600, priv->debug.debugfs_phy,
++			    priv, &fops_sticky);
  
  	ath9k_cmn_debug_base_eeprom(priv->debug.debugfs_phy, priv->ah);
  	ath9k_cmn_debug_modal_eeprom(priv->debug.debugfs_phy, priv->ah);
+diff --git a/drivers/net/wireless/ath/ath9k/htc_drv_gpio.c b/drivers/net/wireless/ath/ath9k/htc_drv_gpio.c
+index ecb848b60..51666eff1 100644
+--- a/drivers/net/wireless/ath/ath9k/htc_drv_gpio.c
++++ b/drivers/net/wireless/ath/ath9k/htc_drv_gpio.c
+@@ -223,12 +223,105 @@ void ath9k_htc_init_btcoex(struct ath9k_htc_priv *priv, char *product)
+ /*******/
+ 
+ #ifdef CONFIG_MAC80211_LEDS
++/* CUSTOM BUILD v4.3: manual LED patterns via debugfs 'led'. Pattern 0
++ * (AUTO) hands the GPIO back to the mac80211 LED trigger; the others are
++ * driven by led_pattern_work and take precedence over brightness updates. */
++#define LED_PAT_AUTO   0
++#define LED_PAT_OFF    1
++#define LED_PAT_ON     2
++#define LED_PAT_SLOW   3
++#define LED_PAT_FAST   4
++#define LED_PAT_DOUBLE 5
++#define LED_PAT_MAX    6
++
++struct led_pat_step {
++	u8 on;
++	u16 ms;
++};
++
++static const struct led_pat_step led_pat_steps[LED_PAT_MAX][8] = {
++	{ {0, 0} },                              /* AUTO: unused */
++	{ {0, 0} },                              /* OFF: static */
++	{ {1, 0} },                              /* ON: static */
++	{ {1, 500}, {0, 500} },                  /* SLOW blink ~1Hz */
++	{ {1, 125}, {0, 125} },                  /* FAST blink ~4Hz */
++	{ {1, 100}, {0, 100}, {1, 100}, {0, 300} }, /* DOUBLE blink */
++};
++
++static const char * const led_pat_names[LED_PAT_MAX] = {
++	"auto", "off", "on", "slow", "fast", "double",
++};
++
++static void ath9k_led_pattern_apply(struct ath9k_htc_priv *priv, u32 pat)
++{
++	priv->led_pattern = pat;
++	priv->led_phase = 0;
++
++	if (pat == LED_PAT_AUTO) {
++		/* hand control back to the mac80211 trigger path */
++		ieee80211_queue_work(priv->hw, &priv->led_work);
++		return;
++	}
++
++	cancel_delayed_work_sync(&priv->led_pattern_work);
++	if (pat == LED_PAT_OFF || pat == LED_PAT_ON) {
++		ath9k_hw_set_gpio(priv->ah, priv->ah->led_pin,
++				  pat == LED_PAT_OFF);
++		return;
++	}
++	ieee80211_queue_delayed_work(priv->hw, &priv->led_pattern_work, 0);
++}
++
++static void ath9k_led_pattern_work_fn(struct work_struct *work)
++{
++	struct ath9k_htc_priv *priv =
++		container_of(work, struct ath9k_htc_priv, led_pattern_work.work);
++	const struct led_pat_step *steps = led_pat_steps[priv->led_pattern];
++	u32 n = 0, i;
++	struct led_pat_step st;
++
++	for (i = 0; i < ARRAY_SIZE(led_pat_steps[0]); i++)
++		if (steps[i].ms)
++			n++;
++	if (!n)
++		return;
++
++	st = steps[priv->led_phase % n];
++	priv->led_phase++;
++	ath9k_hw_set_gpio(priv->ah, priv->ah->led_pin, !st.on);
++	ieee80211_queue_delayed_work(priv->hw, &priv->led_pattern_work,
++				     msecs_to_jiffies(st.ms));
++}
++
++int ath9k_htc_led_pattern(struct ath9k_htc_priv *priv, const char *name)
++{
++	u32 i;
++
++	for (i = 0; i < LED_PAT_MAX; i++)
++		if (sysfs_streq(name, led_pat_names[i])) {
++			ath9k_led_pattern_apply(priv, i);
++			return 0;
++		}
++	return -EINVAL;
++}
++
++const char *ath9k_htc_led_pattern_name(struct ath9k_htc_priv *priv)
++{
++	if (priv->led_pattern >= LED_PAT_MAX)
++		return "auto";
++	return led_pat_names[priv->led_pattern];
++}
++
+ void ath9k_led_work(struct work_struct *work)
+ {
+ 	struct ath9k_htc_priv *priv = container_of(work,
+ 						   struct ath9k_htc_priv,
+ 						   led_work);
+ 
++	/* a manual pattern owns the GPIO while active */
++	if (priv->led_pattern != LED_PAT_AUTO)
++		return;
++
+ 	ath9k_hw_set_gpio(priv->ah, priv->ah->led_pin,
+ 			  (priv->brightness == LED_OFF));
+ }
+@@ -250,6 +343,7 @@ void ath9k_deinit_leds(struct ath9k_htc_priv *priv)
+ 	if (!priv->led_registered)
+ 		return;
+ 
++	cancel_delayed_work_sync(&priv->led_pattern_work);
+ 	ath9k_led_brightness(&priv->led_cdev, LED_OFF);
+ 	led_classdev_unregister(&priv->led_cdev);
+ 	cancel_work_sync(&priv->led_work);
+@@ -297,6 +391,8 @@ void ath9k_init_leds(struct ath9k_htc_priv *priv)
+ 		return;
+ 
+ 	INIT_WORK(&priv->led_work, ath9k_led_work);
++	INIT_DELAYED_WORK(&priv->led_pattern_work, ath9k_led_pattern_work_fn);
++	priv->led_pattern = LED_PAT_AUTO;
+ 	priv->led_registered = true;
+ 
+ 	return;
 diff --git a/drivers/net/wireless/ath/ath9k/htc_drv_init.c b/drivers/net/wireless/ath/ath9k/htc_drv_init.c
-index 3633f9e..160b517 100644
+index 3633f9eb2..acfdf0f9c 100644
 --- a/drivers/net/wireless/ath/ath9k/htc_drv_init.c
 +++ b/drivers/net/wireless/ath/ath9k/htc_drv_init.c
-@@ -1024,6 +1024,7 @@ int ath9k_htc_resume(struct htc_target *htc_handle)
+@@ -280,6 +280,18 @@ static void ath9k_multi_regread(void *hw_priv, u32 *addr,
+ 	}
+ }
+ 
++/* CUSTOM BUILD v4.2: while an ack_timeout override is set (debugfs
++ * ack_timeout), force the AR_TIME_OUT ACK field on every host register
++ * write so mac80211's per-channel-config value cannot clobber the knob.
++ * Only the low 14-bit ACK field is replaced; the CTS field is preserved. */
++static u32 ath9k_regwrite_subst_ack_timeout(struct ath9k_htc_priv *priv,
++					     u32 reg_offset, u32 val)
++{
++	if (reg_offset == AR_TIME_OUT && priv->debug.ack_timeout_override)
++		val = (val & ~AR_TIME_OUT_ACK) | priv->debug.ack_timeout_override;
++	return val;
++}
++
+ static void ath9k_regwrite_multi(struct ath_common *common)
+ {
+ 	struct ath9k_htc_priv *priv = common->priv;
+@@ -306,7 +318,7 @@ static void ath9k_regwrite_single(void *hw_priv, u32 val, u32 reg_offset)
+ 	struct ath9k_htc_priv *priv = common->priv;
+ 	const __be32 buf[2] = {
+ 		cpu_to_be32(reg_offset),
+-		cpu_to_be32(val),
++		cpu_to_be32(ath9k_regwrite_subst_ack_timeout(priv, reg_offset, val)),
+ 	};
+ 	int r;
+ 
+@@ -332,8 +344,7 @@ static void ath9k_regwrite_buffer(void *hw_priv, u32 val, u32 reg_offset)
+ 	priv->wmi->multi_write[priv->wmi->multi_write_idx].reg =
+ 		cpu_to_be32(reg_offset);
+ 	priv->wmi->multi_write[priv->wmi->multi_write_idx].val =
+-		cpu_to_be32(val);
+-
++		cpu_to_be32(ath9k_regwrite_subst_ack_timeout(priv, reg_offset, val));
+ 	priv->wmi->multi_write_idx++;
+ 
+ 	/* If the buffer is full, send it out. */
+@@ -463,6 +474,18 @@ static void ath9k_enable_rmw_buffer(void *hw_priv)
+ 	atomic_inc(&priv->wmi->m_rmw_cnt);
+ }
+ 
++/* CUSTOM BUILD v4.2: RMW variant of the ack_timeout override - rewrite the
++ * set/clr masks so the firmware's read-modify-write lands the user value in
++ * the AR_TIME_OUT ACK field while preserving the CTS field. */
++static void ath9k_reg_rmw_subst_ack_timeout(struct ath9k_htc_priv *priv,
++					     u32 reg_offset, u32 *set, u32 *clr)
++{
++	if (reg_offset == AR_TIME_OUT && priv->debug.ack_timeout_override) {
++		*clr |= AR_TIME_OUT_ACK;
++		*set = (*set & ~AR_TIME_OUT_ACK) | priv->debug.ack_timeout_override;
++	}
++}
++
+ static void ath9k_reg_rmw_single(void *hw_priv,
+ 				 u32 reg_offset, u32 set, u32 clr)
+ {
+@@ -492,6 +515,8 @@ static u32 ath9k_reg_rmw(void *hw_priv, u32 reg_offset, u32 set, u32 clr)
+ 	struct ath_common *common = ath9k_hw_common(ah);
+ 	struct ath9k_htc_priv *priv = common->priv;
+ 
++	ath9k_reg_rmw_subst_ack_timeout(priv, reg_offset, &set, &clr);
++
+ 	if (test_bit(HTC_FWFLAG_NO_RMW, &priv->fw_flags)) {
+ 		u32 val;
+ 
+@@ -892,6 +917,10 @@ static int ath9k_init_device(struct ath9k_htc_priv *priv,
+ 		goto err_world;
+ 	}
+ 
++	/* CUSTOM BUILD v4.3: apply module-parameter knob overrides now that
++	 * the WMI path is up. */
++	ath9k_htc_apply_modparams(priv);
++
+ 	ath_dbg(common, CONFIG,
+ 		"WMI:%d, BCN:%d, CAB:%d, UAPSD:%d, MGMT:%d, BE:%d, BK:%d, VI:%d, VO:%d\n",
+ 		priv->wmi_cmd_ep,
+@@ -1024,6 +1053,7 @@ int ath9k_htc_resume(struct htc_target *htc_handle)
  
  static int __init ath9k_htc_init(void)
  {
@@ -1491,7 +2690,7 @@ index 3633f9e..160b517 100644
  		pr_err("No USB devices found, driver not installed\n");
  		return -ENODEV;
 diff --git a/drivers/net/wireless/ath/ath9k/htc_drv_main.c b/drivers/net/wireless/ath/ath9k/htc_drv_main.c
-index 8a03bcc..e65b055 100644
+index 8a03bcc27..e65b0554c 100644
 --- a/drivers/net/wireless/ath/ath9k/htc_drv_main.c
 +++ b/drivers/net/wireless/ath/ath9k/htc_drv_main.c
 @@ -304,6 +304,13 @@ static int ath9k_htc_set_channel(struct ath9k_htc_priv *priv,
@@ -1509,7 +2708,7 @@ index 8a03bcc..e65b055 100644
  	    !(hw->conf.flags & IEEE80211_CONF_OFFCHANNEL))
  		ath9k_htc_vif_reconfig(priv);
 diff --git a/drivers/net/wireless/ath/ath9k/wmi.c b/drivers/net/wireless/ath/ath9k/wmi.c
-index 805ad31..d0100a9 100644
+index 805ad31ed..c0ecc102d 100644
 --- a/drivers/net/wireless/ath/ath9k/wmi.c
 +++ b/drivers/net/wireless/ath/ath9k/wmi.c
 @@ -83,6 +83,34 @@ static const char *wmi_cmd_to_name(enum wmi_cmd_id wmi_cmd)
@@ -1595,7 +2794,7 @@ index 805ad31..d0100a9 100644
  	mutex_unlock(&wmi->op_mutex);
  
  	return 0;
-@@ -367,3 +424,376 @@ int ath9k_wmi_cmd(struct wmi *wmi, enum wmi_cmd_id cmd_id,
+@@ -367,3 +424,515 @@ int ath9k_wmi_cmd(struct wmi *wmi, enum wmi_cmd_id cmd_id,
  
  	return ret;
  }
@@ -1972,8 +3171,147 @@ index 805ad31..d0100a9 100644
 +		ent[i] = be32_to_cpu(rsp.ent[i]);
 +	return 0;
 +}
++
++/* CUSTOM BUILD v4.3: link-quality diagnostics (reset=1 clears target
++ * counters after sampling). */
++int ath9k_wmi_linkdiag(struct wmi *wmi, u32 reset,
++		       struct wmi_custom_linkdiag_rsp *out)
++{
++	struct wmi_custom_linkdiag_cmd cmd = { .reset = cpu_to_be32(reset) };
++	struct wmi_custom_linkdiag_rsp rsp;
++	int ret;
++
++	memset(&rsp, 0, sizeof(rsp));
++
++	ret = ath9k_wmi_cmd(wmi, WMI_CUSTOM_LINKDIAG_CMDID,
++			    (u8 *)&cmd, sizeof(cmd),
++			    (u8 *)&rsp, sizeof(rsp), HZ * 2);
++	if (ret)
++		return ret;
++
++	out->tx_shortretry = be32_to_cpu(rsp.tx_shortretry);
++	out->tx_longretry  = be32_to_cpu(rsp.tx_longretry);
++	out->tx_xretries   = be32_to_cpu(rsp.tx_xretries);
++	out->rate_down     = be32_to_cpu(rsp.rate_down);
++	out->rate_up       = be32_to_cpu(rsp.rate_up);
++	return 0;
++}
++
++/* CUSTOM BUILD v4.3: beacon-loss detector (reset=1 clears counters). */
++int ath9k_wmi_beacon(struct wmi *wmi, u32 reset,
++		     struct wmi_custom_beacon_rsp *out)
++{
++	struct wmi_custom_beacon_cmd cmd = { .reset = cpu_to_be32(reset) };
++	struct wmi_custom_beacon_rsp rsp;
++	int ret;
++
++	memset(&rsp, 0, sizeof(rsp));
++
++	ret = ath9k_wmi_cmd(wmi, WMI_CUSTOM_BEACON_CMDID,
++			    (u8 *)&cmd, sizeof(cmd),
++			    (u8 *)&rsp, sizeof(rsp), HZ * 2);
++	if (ret)
++		return ret;
++
++	out->beacons_total  = be32_to_cpu(rsp.beacons_total);
++	out->beacons_window = be32_to_cpu(rsp.beacons_window);
++	out->bmiss_total    = be32_to_cpu(rsp.bmiss_total);
++	out->bmiss_window   = be32_to_cpu(rsp.bmiss_window);
++	out->last_bmiss_ms  = be32_to_cpu(rsp.last_bmiss_ms);
++	return 0;
++}
++
++/* CUSTOM BUILD v4.3: per-rate pressure histogram (paged, reset=1
++ * clears the target counters after sampling). */
++int ath9k_wmi_ratehist(struct wmi *wmi, u32 page, u32 reset,
++		       u16 att[WMI_CUSTOM_RATEHIST_PAGE],
++		       u16 err[WMI_CUSTOM_RATEHIST_PAGE])
++{
++	struct wmi_custom_ratehist_cmd cmd = {
++		.page = cpu_to_be32(page),
++		.reset = cpu_to_be32(reset)
++	};
++	struct wmi_custom_ratehist_rsp rsp;
++	int ret, i;
++
++	memset(&rsp, 0, sizeof(rsp));
++
++	ret = ath9k_wmi_cmd(wmi, WMI_CUSTOM_RATEHIST_CMDID,
++			    (u8 *)&cmd, sizeof(cmd),
++			    (u8 *)&rsp, sizeof(rsp), HZ * 2);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < WMI_CUSTOM_RATEHIST_PAGE; i++) {
++		att[i] = be16_to_cpu(rsp.att[i]);
++		err[i] = be16_to_cpu(rsp.err[i]);
++	}
++	return 0;
++}
++
++/* CUSTOM BUILD v4.3: auto-longdist governor. enable 0 = query,
++ * 1 = arm (0 fields keep firmware defaults), 2 = disarm+restore. */
++int ath9k_wmi_autold(struct wmi *wmi, u32 enable, u32 rssi_lo,
++		     u32 rssi_hi, u32 ack_weak,
++		     struct wmi_custom_autold_rsp *out)
++{
++	struct wmi_custom_autold_cmd cmd = {
++		.enable = cpu_to_be32(enable),
++		.rssi_lo = cpu_to_be32(rssi_lo),
++		.rssi_hi = cpu_to_be32(rssi_hi),
++		.ack_weak = cpu_to_be32(ack_weak)
++	};
++	struct wmi_custom_autold_rsp rsp;
++	int ret;
++
++	memset(&rsp, 0, sizeof(rsp));
++
++	ret = ath9k_wmi_cmd(wmi, WMI_CUSTOM_AUTOLD_CMDID,
++			    (u8 *)&cmd, sizeof(cmd),
++			    (u8 *)&rsp, sizeof(rsp), HZ * 2);
++	if (ret)
++		return ret;
++
++	out->enable   = be32_to_cpu(rsp.enable);
++	out->cur      = be32_to_cpu(rsp.cur);
++	out->saved    = be32_to_cpu(rsp.saved);
++	out->avg_rssi = be32_to_cpu(rsp.avg_rssi);
++	out->state    = be32_to_cpu(rsp.state);
++	return 0;
++}
++
++/* CUSTOM BUILD v4.3: firmware-side sticky registers. op 0 = query,
++ * 1 = set (add/update by reg), 2 = delete by reg, 3 = clear all. */
++int ath9k_wmi_stickyreg(struct wmi *wmi, u32 op, u32 reg, u32 mask,
++			u32 bits, struct wmi_custom_stickyreg_rsp *out)
++{
++	struct wmi_custom_stickyreg_cmd cmd = {
++		.op = cpu_to_be32(op),
++		.reg = cpu_to_be32(reg),
++		.mask = cpu_to_be32(mask),
++		.bits = cpu_to_be32(bits)
++	};
++	struct wmi_custom_stickyreg_rsp rsp;
++	int ret, i;
++
++	memset(&rsp, 0, sizeof(rsp));
++
++	ret = ath9k_wmi_cmd(wmi, WMI_CUSTOM_STICKYREG_CMDID,
++			    (u8 *)&cmd, sizeof(cmd),
++			    (u8 *)&rsp, sizeof(rsp), HZ * 2);
++	if (ret)
++		return ret;
++
++	out->count = be32_to_cpu(rsp.count);
++	for (i = 0; i < WMI_CUSTOM_STICKY_MAX; i++) {
++		out->ent[i].reg  = be32_to_cpu(rsp.ent[i].reg);
++		out->ent[i].mask = be32_to_cpu(rsp.ent[i].mask);
++		out->ent[i].bits = be32_to_cpu(rsp.ent[i].bits);
++	}
++	return 0;
++}
 diff --git a/drivers/net/wireless/ath/ath9k/wmi.h b/drivers/net/wireless/ath/ath9k/wmi.h
-index 5c3b710..af42f3e 100644
+index 5c3b710b8..01b9a8e93 100644
 --- a/drivers/net/wireless/ath/ath9k/wmi.h
 +++ b/drivers/net/wireless/ath/ath9k/wmi.h
 @@ -36,6 +36,142 @@ struct wmi_fw_version {
@@ -2119,7 +3457,7 @@ index 5c3b710..af42f3e 100644
  struct wmi_event_swba {
  	__be64 tsf;
  	u8 beacon_pending;
-@@ -113,6 +249,22 @@ enum wmi_cmd_id {
+@@ -113,6 +249,27 @@ enum wmi_cmd_id {
  	WMI_RX_STATS_CMDID,
  	WMI_BITRATE_MASK_CMDID,
  	WMI_REG_RMW_CMDID,
@@ -2139,10 +3477,15 @@ index 5c3b710..af42f3e 100644
 +	WMI_CUSTOM_AUTO_SPEC_CMDID,
 +	WMI_CUSTOM_BLACKBOX_CMDID,
 +	WMI_CUSTOM_THERMAL_CMDID,
++	WMI_CUSTOM_LINKDIAG_CMDID,
++	WMI_CUSTOM_BEACON_CMDID,
++	WMI_CUSTOM_RATEHIST_CMDID,
++	WMI_CUSTOM_AUTOLD_CMDID,
++	WMI_CUSTOM_STICKYREG_CMDID,
  };
  
  enum wmi_event_id {
-@@ -123,6 +275,8 @@ enum wmi_event_id {
+@@ -123,6 +280,8 @@ enum wmi_event_id {
  	WMI_BMISS_EVENTID,
  	WMI_DELBA_EVENTID,
  	WMI_TXSTATUS_EVENTID,
@@ -2151,7 +3494,7 @@ index 5c3b710..af42f3e 100644
  };
  
  #define MAX_CMD_NUMBER 62
-@@ -158,6 +312,16 @@ struct wmi {
+@@ -158,6 +317,16 @@ struct wmi {
  	u8 *cmd_rsp_buf;
  	u32 cmd_rsp_len;
  	bool stopped;
@@ -2168,7 +3511,96 @@ index 5c3b710..af42f3e 100644
  
  	struct list_head pending_tx_events;
  	spinlock_t event_lock;
-@@ -185,6 +349,35 @@ int ath9k_wmi_cmd(struct wmi *wmi, enum wmi_cmd_id cmd_id,
+@@ -178,6 +347,88 @@ struct wmi {
+ 
+ };
+ 
++/* CUSTOM BUILD v4.3: link-quality diagnostics (must match firmware wmi.h) */
++struct wmi_custom_linkdiag_cmd {
++	__be32 reset;   /* 1 = clear the counters after reading */
++} __packed;
++
++struct wmi_custom_linkdiag_rsp {
++	__be32 tx_shortretry;
++	__be32 tx_longretry;
++	__be32 tx_xretries;
++	__be32 rate_down;
++	__be32 rate_up;
++} __packed;
++
++/* CUSTOM BUILD v4.3: beacon-loss detector (must match firmware wmi.h) */
++struct wmi_custom_beacon_cmd {
++	__be32 reset;   /* 1 = clear the counters after reading */
++} __packed;
++
++struct wmi_custom_beacon_rsp {
++	__be32 beacons_total;
++	__be32 beacons_window;
++	__be32 bmiss_total;
++	__be32 bmiss_window;
++	__be32 last_bmiss_ms;
++} __packed;
++
++/* CUSTOM BUILD v4.3: per-rate pressure histogram (must match firmware
++ * wmi.h). Paged at 8 entries; index space 0-19 (0-11 legacy, 12-19
++ * MCS0-7). */
++#define WMI_CUSTOM_RATEHIST_PAGE 8
++#define WMI_CUSTOM_RATEHIST_MAX  20
++
++struct wmi_custom_ratehist_cmd {
++	__be32 page;
++	__be32 reset;
++} __packed;
++
++struct wmi_custom_ratehist_rsp {
++	__be32 page;
++	__be16 att[WMI_CUSTOM_RATEHIST_PAGE];
++	__be16 err[WMI_CUSTOM_RATEHIST_PAGE];
++} __packed;
++
++/* CUSTOM BUILD v4.3: auto-longdist adaptive ACK timeout (must match
++ * firmware wmi.h). enable: 0 = query, 1 = arm, 2 = disarm+restore. */
++struct wmi_custom_autold_cmd {
++	__be32 enable;
++	__be32 rssi_lo;
++	__be32 rssi_hi;
++	__be32 ack_weak;
++} __packed;
++
++struct wmi_custom_autold_rsp {
++	__be32 enable;
++	__be32 cur;
++	__be32 saved;
++	__be32 avg_rssi;
++	__be32 state;
++} __packed;
++
++/* CUSTOM BUILD v4.3: firmware-side sticky registers (must match
++ * firmware wmi.h). op: 0 = query, 1 = set, 2 = delete, 3 = clear.
++ * reg is restricted to the 16-bit MAC space; reply holds 3 entries
++ * (40B payload, under the 64B wire boundary). */
++#define WMI_CUSTOM_STICKY_MAX 3
++
++struct wmi_custom_stickyreg_cmd {
++	__be32 op;
++	__be32 reg;
++	__be32 mask;
++	__be32 bits;
++} __packed;
++
++struct wmi_custom_stickyreg_rsp {
++	__be32 count;
++	struct {
++		__be32 reg;
++		__be32 mask;
++		__be32 bits;
++	} ent[WMI_CUSTOM_STICKY_MAX];
++} __packed;
++
+ struct wmi *ath9k_init_wmi(struct ath9k_htc_priv *priv);
+ int ath9k_wmi_connect(struct htc_target *htc, struct wmi *wmi,
+ 		      enum htc_endpoint_id *wmi_ctrl_epid);
+@@ -185,6 +436,47 @@ int ath9k_wmi_cmd(struct wmi *wmi, enum wmi_cmd_id cmd_id,
  		  u8 *cmd_buf, u32 cmd_len,
  		  u8 *rsp_buf, u32 rsp_len,
  		  u32 timeout);
@@ -2201,10 +3633,22 @@ index 5c3b710..af42f3e 100644
 +			u32 *state, u32 *th_out, u32 *active);
 +int ath9k_wmi_blackbox(struct wmi *wmi, u32 page,
 +		       u8 *head, u8 *count, u32 ent[4]);
++int ath9k_wmi_linkdiag(struct wmi *wmi, u32 reset,
++		       struct wmi_custom_linkdiag_rsp *out);
++int ath9k_wmi_beacon(struct wmi *wmi, u32 reset,
++		     struct wmi_custom_beacon_rsp *out);
++int ath9k_wmi_ratehist(struct wmi *wmi, u32 page, u32 reset,
++		       u16 att[WMI_CUSTOM_RATEHIST_PAGE],
++		       u16 err[WMI_CUSTOM_RATEHIST_PAGE]);
++int ath9k_wmi_autold(struct wmi *wmi, u32 enable, u32 rssi_lo,
++		     u32 rssi_hi, u32 ack_weak,
++		     struct wmi_custom_autold_rsp *out);
++int ath9k_wmi_stickyreg(struct wmi *wmi, u32 op, u32 reg, u32 mask,
++			u32 bits, struct wmi_custom_stickyreg_rsp *out);
  void ath9k_wmi_event_tasklet(struct tasklet_struct *t);
  void ath9k_fatal_work(struct work_struct *work);
  void ath9k_wmi_event_drain(struct ath9k_htc_priv *priv);
-@@ -205,4 +398,86 @@ void ath9k_destroy_wmi(struct ath9k_htc_priv *priv);
+@@ -205,4 +497,86 @@ void ath9k_destroy_wmi(struct ath9k_htc_priv *priv);
  				    &cmd_rsp, sizeof(cmd_rsp), HZ*2);	\
  	} while (0)
  

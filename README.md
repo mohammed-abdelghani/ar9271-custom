@@ -1,16 +1,16 @@
 # Custom ath9k_htc Driver & Firmware — TP-Link TL-WN422G v2 (Atheros AR9271)
 
 ![Hardware](https://img.shields.io/badge/hardware-AR9271_%22Magpie%2FK2%22-orange)
-![Driver](https://img.shields.io/badge/driver-ath9k__htc_v4.1-blue)
-![Firmware](https://img.shields.io/badge/firmware-custom_v1.5_51_144B-8A2BE2)
-![WMI](https://img.shields.io/badge/WMI-46_commands_(15_custom)-success)
-![Tested](https://img.shields.io/badge/test--suite-51_PASS%20%2F%202_documented-critical)
+![Driver](https://img.shields.io/badge/driver-ath9k__htc_v4.3-blue)
+![Firmware](https://img.shields.io/badge/firmware-custom_v1.5_51_200B-8A2BE2)
+![WMI](https://img.shields.io/badge/WMI-51_commands_(20_custom)-success)
+![Tested](https://img.shields.io/badge/test--suite-53_PASS%20%2F%200_FAIL-success)
 ![Platform](https://img.shields.io/badge/platform-Debian_Linux_6.12-informational)
 ![License](https://img.shields.io/badge/license-GPL--2.0-green)
 
 > A complete, measured, root-caused engineering effort to turn a cheap "54 Mbps" USB Wi-Fi stick into a
-> fully instrumented research radio: **custom Xtensa firmware** (13 firmware-resident features, 15 custom WMI
-> commands, a 64-byte-packet USB wedge found and fixed), a **custom driver build** (live debugfs knobs, honest
+> fully instrumented research radio: **custom Xtensa firmware** (20 custom WMI
+> commands, a 64-byte-packet USB wedge found and fixed, a dram-budget boot brick root-caused), a **custom driver build** (live debugfs knobs, honest
 > noise-floor reads), and **host-side resilience** (a hang watchdog that earned its keep in a real hang event).
 > Everything in this repo is backed by evidence: usbmon captures, register cross-decodes, and a 2× stability soak.
 
@@ -34,10 +34,10 @@
 ```mermaid
 flowchart LR
     subgraph H["Host — Linux 6.12"]
-        NM["NetworkManager"] --- M802["mac80211"] --- DRV["ath9k_htc v4.1<br/>~25 debugfs knobs"]
+        NM["NetworkManager"] --- M802["mac80211"] --- DRV["ath9k_htc v4.3<br/>~35 debugfs knobs"]
     end
     subgraph C["AR9271 — Xtensa firmware v1.5"]
-        WMI2["46 WMI commands<br/>15 custom (0x21-0x2F)"]
+        WMI2["51 WMI commands<br/>20 custom (0x21-0x34)"]
         FEAT["thermal governor · auto-ANI<br/>macfilter · netflow · blackbox …"]
     end
     ANT["2.4 GHz RF<br/>HT20/HT40 MCS 0-7"]
@@ -58,15 +58,16 @@ flowchart LR
 │   ├── 06…09   custom build pipeline · feature roadmap · firmware batches v2/v3
 │   ├── 10…14   debug log · host tuning · thermal batch · WMI-wedge root cause · final stability pass
 │   ├── 15…16   AR9271 chip diagrams (EN / AR, Mermaid)
-│   └── 17      WMI/USB engineering case study (AR)
+│   ├── 17      WMI/USB engineering case study (AR)
+│   └── 18      v4.3 batch: 12 features + dram boot-brick autopsy
 ├── patches/                      ← the delta vs upstream, as plain diffs (for applying to pristine trees)
-│   ├── ath9k-driver-v6.12.116-custom.patch        driver mods incl. v4.1 (ATH_DEBUG + NF mask fix)
-│   └── open-ath9k-htc-firmware-custom.patch       firmware mods: 13 features + 64B-wedge fixes
+│   ├── ath9k-driver-v6.12.116-custom.patch        driver mods incl. v4.3 (12-feature batch)
+│   └── open-ath9k-htc-firmware-custom.patch       firmware mods: 25 features + 64B-wedge fixes
 ├── sources/                      ← the ALREADY-MODIFIED, working source trees (see sources/README.md)
-│   ├── linux-6.12.116-ath9k/             kernel v6.12.116 drivers/net/wireless/ath/ subtree — 7 modified files
+│   ├── linux-6.12.116-ath9k/             kernel v6.12.116 drivers/net/wireless/ath/ subtree — 8 modified files
 │   └── open-ath9k-htc-firmware/          upstream firmware master — 12 modified files
 ├── firmware/
-│   └── htc_9271-1.dev.0.fw       final firmware binary (51,144 B) — flashable without the Xtensa toolchain
+│   └── htc_9271-1.dev.0.fw       final firmware binary (51,200 B) — flashable without the Xtensa toolchain
 └── scripts/
     ├── build/                    driver-build.sh · fw-build.sh · ath9k-htc.kbuild
     ├── deploy.sh · test-all.sh · rollback.sh · reset-target.sh

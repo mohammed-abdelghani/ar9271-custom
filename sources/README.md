@@ -1,7 +1,7 @@
 # 🧬 Sources — modified driver & firmware trees
 
 The **already-modified, working** source trees for this project. What you see here is exactly what was
-built, deployed and tested on the hardware (firmware 1.5, driver v4.1 — [docs/14](../docs/14-stability-pass-final-20261115.md)).
+built, deployed and tested on the hardware (firmware 1.5, driver v4.3 — [docs/18](../docs/18-v43-feature-batch.md)).
 The delta against pristine upstream is also recorded as plain diffs in [`../patches/`](../patches/).
 
 ## 📂 Layout
@@ -16,28 +16,29 @@ The delta against pristine upstream is also recorded as plain diffs in [`../patc
 
 ## ✏️ Modification manifest
 
-### Driver — `linux-6.12.116-ath9k/drivers/net/wireless/ath/ath9k/` (7 files)
+### Driver — `linux-6.12.116-ath9k/drivers/net/wireless/ath/ath9k/` (8 files)
 
 | File | What changed |
 |---|---|
-| `htc_drv_debug.c` | 15 custom debugfs files (`custom_ping`, `rc_profile`, `txpower`, `nf`, `rssi_hist`, `macfilter`, `baw`, `ack_timeout`, `chan_survey`, `netflow`, `auto_spectral`, `blackbox`, `thermal`, `wmi_diag`, …) + verified register read/write with PS-wakeup isolation + **v4.1 NF mask fix** (`AR9280_PHY_MINCCA_PWR`, shift 20) + honest error propagation (no sentinels) |
+| `htc_drv_debug.c` | ~35 custom debugfs files (`custom_ping`, `rc_profile`, `txpower`, `nf`, `rssi_hist`, `macfilter`, `baw`, `ack_timeout`, `chan_survey`, `netflow`, `auto_spectral`, `blackbox`, `thermal`, `wmi_diag`, `linkdiag`, `beacon`, `ratehist`, `autold`, `sticky`, `status`, `profile`, `eeprom`, `airtime`, …) + verified register read/write with PS-wakeup isolation + **v4.1 NF mask fix** (`AR9280_PHY_MINCCA_PWR`, shift 20) + honest error propagation (no sentinels) |
 | `wmi.h` / `wmi.c` | custom WMI command IDs `0x21-0x2F` + structs + `ath9k_wmi_*()` send functions; chan_survey `nf` shrunk to `s8`; netflow entry back to 10 B (64-byte wire limit — [13](../docs/13-wmi-wedge-root-cause.md)) |
-| `htc_drv_init.c` | custom debugfs wiring + module params |
+| `htc_drv_init.c` | custom debugfs wiring + module params (v4.3: knobs persist across reloads) |
 | `htc_drv_main.c` | freq-note notify on channel change (fw NF survey), param plumbing |
 | `htc.h` | driver-side structs for the custom batch |
+| `htc_drv_gpio.c` | LED pattern engine (v4.3 feature #6) |
 | `hif_usb.h` | comments/docs for the K2 pipe map |
 
 ### Firmware — `open-ath9k-htc-firmware/target_firmware/` (+ root Makefile) — 12 files
 
 | File | What changed |
 |---|---|
-| `wlan/if_ath.c` | the 13 custom WMI handlers + dispatch, thermal governor tick (2 s), `custom_tx_power_effective()`, auto-ANI v2, MAC filter, RSSI histogram, netflow, telemetry event `0x1008`, black box, **`_HTC_SendMsg` trailer cap ≤ 60 B (`HTC_EP3_SAFE_PACKET`) — the 64-byte-wedge fix** |
+| `wlan/if_ath.c` | the 20 custom WMI handlers + dispatch, thermal governor tick (2 s), `custom_tx_power_effective()`, auto-ANI v2, MAC filter, RSSI histogram, netflow, telemetry event `0x1008`, black box, **`_HTC_SendMsg` trailer cap ≤ 60 B (`HTC_EP3_SAFE_PACKET`) — the 64-byte-wedge fix**, v4.3: linkdiag/beacon/ratehist/autold/sticky handlers + ticks |
 | `wlan/include/wmi.h` | custom command IDs + payload structs (must mirror the driver side exactly) |
 | `magpie_fw_dev/target/wmi/wmi_svc.c` (+ `wmi_svc_api.h`) | WMI service plumbing + diag counters |
 | `magpie_fw_dev/target/htc/htc.c` | EP3 safe-packet cap in the send path |
 | `magpie_fw_dev/target/buf_pool/buf_pool_static.c` | pool sizing |
 | `wlan/if_owl.c` | TX descriptor uses the effective (governor-capped) power index |
-| `wlan/ratectrl_11n_ln.c` | rate-usage counters + runtime profile variables + time-on-air |
+| `wlan/ratectrl_11n_ln.c` | rate-usage counters (u8 since v4.3 — dram budget) + runtime profile variables + time-on-air + linkdiag rate-direction counters |
 | `wlan/include/{k2,magpie}/wlan_cfg.h`, `wlan/include/wlan_hdr.h` | build switches for the custom batch |
 
 ## 🔨 Building
@@ -68,4 +69,4 @@ git -C open-ath9k-htc-firmware apply ../patches/open-ath9k-htc-firmware-custom.p
 same struct sizes/order). Changing one side alone can wedge the target — read
 [docs/13](../docs/13-wmi-wedge-root-cause.md) and [docs/10](../docs/10-debug-session-log.md) first.
 
-📅 Snapshot: 2026-11-15 · firmware 1.5 (51,144 B) · driver v4.1 · kernel 6.12.117 target
+📅 Snapshot: 2026-12-28 · firmware 1.5 (51,200 B) · driver v4.3 · kernel 6.12.122 target
