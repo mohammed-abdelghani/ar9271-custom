@@ -905,3 +905,34 @@ int ath9k_wmi_autold(struct wmi *wmi, u32 enable, u32 rssi_lo,
 	out->state    = be32_to_cpu(rsp.state);
 	return 0;
 }
+
+/* CUSTOM BUILD v4.3: firmware-side sticky registers. op 0 = query,
+ * 1 = set (add/update by reg), 2 = delete by reg, 3 = clear all. */
+int ath9k_wmi_stickyreg(struct wmi *wmi, u32 op, u32 reg, u32 mask,
+			u32 bits, struct wmi_custom_stickyreg_rsp *out)
+{
+	struct wmi_custom_stickyreg_cmd cmd = {
+		.op = cpu_to_be32(op),
+		.reg = cpu_to_be32(reg),
+		.mask = cpu_to_be32(mask),
+		.bits = cpu_to_be32(bits)
+	};
+	struct wmi_custom_stickyreg_rsp rsp;
+	int ret, i;
+
+	memset(&rsp, 0, sizeof(rsp));
+
+	ret = ath9k_wmi_cmd(wmi, WMI_CUSTOM_STICKYREG_CMDID,
+			    (u8 *)&cmd, sizeof(cmd),
+			    (u8 *)&rsp, sizeof(rsp), HZ * 2);
+	if (ret)
+		return ret;
+
+	out->count = be32_to_cpu(rsp.count);
+	for (i = 0; i < WMI_CUSTOM_STICKY_MAX; i++) {
+		out->ent[i].reg  = be32_to_cpu(rsp.ent[i].reg);
+		out->ent[i].mask = be32_to_cpu(rsp.ent[i].mask);
+		out->ent[i].bits = be32_to_cpu(rsp.ent[i].bits);
+	}
+	return 0;
+}

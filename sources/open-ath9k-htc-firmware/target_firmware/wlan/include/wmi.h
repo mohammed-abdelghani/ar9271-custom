@@ -184,6 +184,7 @@ typedef enum {
     WMI_CUSTOM_BEACON_CMDID,
     WMI_CUSTOM_RATEHIST_CMDID,
     WMI_CUSTOM_AUTOLD_CMDID,
+    WMI_CUSTOM_STICKYREG_CMDID,
 } WMI_COMMAND_ID;
 
 /*
@@ -427,6 +428,34 @@ typedef PREPACK struct {
     A_UINT32 avg_rssi;     /* last window-average RSSI (0 = no data)  */
     A_UINT32 state;        /* 0 = normal, 1 = weak-link timeout active */
 } POSTPACK WMI_CUSTOM_AUTOLD_RSP;
+
+/*
+ * CUSTOM BUILD v4.3: firmware-side sticky registers. The AR9271 ROM
+ * re-shadows MAC registers on doze/wake cycles; sticky entries are
+ * re-applied by the firmware tick so protected fields (e.g. the
+ * AR_TIME_OUT ACK timeout) survive without the host polling worker.
+ * Each entry is {reg, mask, bits}: apply = (reg & ~mask) | (bits & mask).
+ * reg is restricted to the 16-bit MAC register space.
+ * Reply is kept at 3 entries so the payload stays under the 64B wire
+ * boundary (40B payload = ~52B on the wire).
+ */
+#define WMI_CUSTOM_STICKY_MAX 3
+
+typedef PREPACK struct {
+    A_UINT32 op;           /* 0 = query, 1 = set, 2 = delete, 3 = clear */
+    A_UINT32 reg;
+    A_UINT32 mask;
+    A_UINT32 bits;
+} POSTPACK WMI_CUSTOM_STICKYREG_CMD;
+
+typedef PREPACK struct {
+    A_UINT32 count;
+    struct {
+        A_UINT32 reg;
+        A_UINT32 mask;
+        A_UINT32 bits;
+    } ent[WMI_CUSTOM_STICKY_MAX];
+} POSTPACK WMI_CUSTOM_STICKYREG_RSP;
 
 /*
  * Frame Types

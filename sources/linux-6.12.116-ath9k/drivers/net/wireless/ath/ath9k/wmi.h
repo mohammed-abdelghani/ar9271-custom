@@ -269,6 +269,7 @@ enum wmi_cmd_id {
 	WMI_CUSTOM_BEACON_CMDID,
 	WMI_CUSTOM_RATEHIST_CMDID,
 	WMI_CUSTOM_AUTOLD_CMDID,
+	WMI_CUSTOM_STICKYREG_CMDID,
 };
 
 enum wmi_event_id {
@@ -406,6 +407,28 @@ struct wmi_custom_autold_rsp {
 	__be32 state;
 } __packed;
 
+/* CUSTOM BUILD v4.3: firmware-side sticky registers (must match
+ * firmware wmi.h). op: 0 = query, 1 = set, 2 = delete, 3 = clear.
+ * reg is restricted to the 16-bit MAC space; reply holds 3 entries
+ * (40B payload, under the 64B wire boundary). */
+#define WMI_CUSTOM_STICKY_MAX 3
+
+struct wmi_custom_stickyreg_cmd {
+	__be32 op;
+	__be32 reg;
+	__be32 mask;
+	__be32 bits;
+} __packed;
+
+struct wmi_custom_stickyreg_rsp {
+	__be32 count;
+	struct {
+		__be32 reg;
+		__be32 mask;
+		__be32 bits;
+	} ent[WMI_CUSTOM_STICKY_MAX];
+} __packed;
+
 struct wmi *ath9k_init_wmi(struct ath9k_htc_priv *priv);
 int ath9k_wmi_connect(struct htc_target *htc, struct wmi *wmi,
 		      enum htc_endpoint_id *wmi_ctrl_epid);
@@ -452,6 +475,8 @@ int ath9k_wmi_ratehist(struct wmi *wmi, u32 page, u32 reset,
 int ath9k_wmi_autold(struct wmi *wmi, u32 enable, u32 rssi_lo,
 		     u32 rssi_hi, u32 ack_weak,
 		     struct wmi_custom_autold_rsp *out);
+int ath9k_wmi_stickyreg(struct wmi *wmi, u32 op, u32 reg, u32 mask,
+			u32 bits, struct wmi_custom_stickyreg_rsp *out);
 void ath9k_wmi_event_tasklet(struct tasklet_struct *t);
 void ath9k_fatal_work(struct work_struct *work);
 void ath9k_wmi_event_drain(struct ath9k_htc_priv *priv);

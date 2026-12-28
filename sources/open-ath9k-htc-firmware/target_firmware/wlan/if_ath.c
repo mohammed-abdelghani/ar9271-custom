@@ -597,6 +597,46 @@ static a_int32_t  custom_al_rssi_sum = 0;
 static a_uint32_t custom_al_frames = 0;
 static a_uint32_t custom_al_avg = 0;      /* last computed window avg */
 
+/* CUSTOM BUILD v4.3: firmware-side sticky registers. Entries are
+ * re-applied every CUSTOM_TICK_MS from the RX tasklet so ROM
+ * re-shadowing on doze/wake cannot revert them (the AR9271 ROM
+ * asynchronously rewrites e.g. AR_TIME_OUT; the host-side worker does
+ * the same job at 500ms granularity - sticky moves it on-target). */
+static struct {
+	a_uint32_t reg;
+	a_uint32_t mask;
+	a_uint32_t bits;
+} custom_sticky[WMI_CUSTOM_STICKY_MAX];
+static a_uint8_t  custom_sticky_count = 0;
+static a_uint32_t custom_sticky_last_ms = 0;
+
+static a_uint32_t custom_sticky_apply_one(a_uint32_t reg,
+					  a_uint32_t mask, a_uint32_t bits)
+{
+	a_uint32_t cur = ioread32_mac(reg);
+	a_uint32_t nw = (cur & ~mask) | (bits & mask);
+
+	if (nw != cur)
+		iowrite32_mac(reg, nw);
+	return nw;
+}
+
+static void custom_sticky_tick(void)
+{
+	a_uint32_t now = A_MS_TICKGET();
+	a_uint8_t i;
+
+	if (!custom_sticky_count)
+		return;
+	if (now - custom_sticky_last_ms < CUSTOM_TICK_MS)
+		return;
+	custom_sticky_last_ms = now;
+	for (i = 0; i < custom_sticky_count; i++)
+		custom_sticky_apply_one(custom_sticky[i].reg,
+					custom_sticky[i].mask,
+					custom_sticky[i].bits);
+}
+
 /* mini-NetFlow: per-MAC accounting (4 entries, u16 saturated) */
 static a_uint8_t  custom_nfl_mac[4][6];
 static a_uint16_t custom_nfl_frames[4];
@@ -1073,6 +1113,10 @@ static void ath_tgt_rx_tasklet(TQUEUE_ARG data)
 	/* CUSTOM BUILD v4.3: auto-longdist governor - runs regardless of
 	 * the RX hooks (it keeps its own unconditional RSSI window). */
 	custom_autold_tick(sc);
+
+	/* CUSTOM BUILD v4.3: sticky register re-apply (ROM re-shadow
+	 * protection, on-target equivalent of the host worker). */
+	custom_sticky_tick();
 
 	do {
 		bf = asf_tailq_first(&sc->sc_rxbuf);
@@ -2636,6 +2680,69 @@ static void handle_autold_cmd(void *Context, A_UINT16 Command,
 		    (A_UINT8 *)&rsp, sizeof(rsp));
 }
 
+/* CUSTOM BUILD v4.3: sticky register table. op: 0 = query, 1 = set
+ * (add or update by reg, applied immediately), 2 = delete by reg,
+ * 3 = clear all. reg is restricted to the 16-bit MAC space. */
+static void handle_stickyreg_cmd(void *Context, A_UINT16 Command,
+				 A_UINT16 SeqNo, A_UINT8 *buffer,
+				 a_int32_t Length)
+{
+	struct ath_softc_tgt *sc = (struct ath_softc_tgt *)Context;
+	WMI_CUSTOM_STICKYREG_RSP rsp;
+	a_uint32_t op = 0, reg = 0, mask = 0, bits = 0;
+	a_uint8_t i;
+
+	(void)Command;
+	if (buffer && Length >= (a_int32_t)sizeof(WMI_CUSTOM_STICKYREG_CMD)) {
+		WMI_CUSTOM_STICKYREG_CMD *cmd = (WMI_CUSTOM_STICKYREG_CMD *)buffer;
+		op   = adf_os_ntohl(cmd->op);
+		reg  = adf_os_ntohl(cmd->reg);
+		mask = adf_os_ntohl(cmd->mask);
+		bits = adf_os_ntohl(cmd->bits);
+	}
+
+	if (op == 1 && reg <= 0xFFFF && mask) {
+		/* set: update existing entry for this reg, else append */
+		for (i = 0; i < custom_sticky_count; i++) {
+			if (custom_sticky[i].reg == reg) {
+				custom_sticky[i].mask = mask;
+				custom_sticky[i].bits = bits;
+				break;
+			}
+		}
+		if (i == custom_sticky_count &&
+		    custom_sticky_count < WMI_CUSTOM_STICKY_MAX) {
+			custom_sticky[i].reg = reg;
+			custom_sticky[i].mask = mask;
+			custom_sticky[i].bits = bits;
+			custom_sticky_count++;
+		}
+		custom_sticky_apply_one(reg, mask, bits);
+		custom_sticky_last_ms = A_MS_TICKGET();
+	} else if (op == 2) {
+		for (i = 0; i < custom_sticky_count; i++) {
+			if (custom_sticky[i].reg == reg) {
+				custom_sticky[i] = custom_sticky[custom_sticky_count - 1];
+				custom_sticky_count--;
+				break;
+			}
+		}
+	} else if (op == 3) {
+		custom_sticky_count = 0;
+	}
+
+	adf_os_mem_set(&rsp, 0, sizeof(rsp));
+	rsp.count = adf_os_htonl(custom_sticky_count);
+	for (i = 0; i < custom_sticky_count; i++) {
+		rsp.ent[i].reg  = adf_os_htonl(custom_sticky[i].reg);
+		rsp.ent[i].mask = adf_os_htonl(custom_sticky[i].mask);
+		rsp.ent[i].bits = adf_os_htonl(custom_sticky[i].bits);
+	}
+
+	wmi_cmd_rsp(sc->tgt_wmi_handle, Command, SeqNo,
+		    (A_UINT8 *)&rsp, sizeof(rsp));
+}
+
 /* CUSTOM BUILD v2: firmware-side adaptive ANI control */
 static void handle_ani_auto_cmd(void *Context, A_UINT16 Command,
 				A_UINT16 SeqNo, A_UINT8 *buffer,
@@ -3078,6 +3185,7 @@ static WMI_DISPATCH_ENTRY Magpie_Sys_DispatchEntries[] =
 	{handle_beacon_cmd,           WMI_CUSTOM_BEACON_CMDID,      0},
 	{handle_ratehist_cmd,         WMI_CUSTOM_RATEHIST_CMDID,    0},
 	{handle_autold_cmd,           WMI_CUSTOM_AUTOLD_CMDID,      0},
+	{handle_stickyreg_cmd,        WMI_CUSTOM_STICKYREG_CMDID,   0},
 };
 
 /*****************/

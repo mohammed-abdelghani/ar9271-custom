@@ -1759,6 +1759,101 @@ static const struct file_operations fops_autold = {
 	.llseek = default_llseek,
 };
 
+/* CUSTOM BUILD v4.3: firmware-side sticky registers. The firmware
+ * re-applies each entry every tick so ROM re-shadowing (doze/wake)
+ * cannot revert protected fields - the on-target equivalent of the
+ * host ack_timeout re-assert worker. Write "set <reg> <mask> <bits>",
+ * "del <reg>" or "clear"; numbers accept 0x hex or decimal. */
+static ssize_t read_file_sticky(struct file *file, char __user *user_buf,
+				size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	struct wmi_custom_stickyreg_rsp rsp;
+	char buf[384];
+	unsigned int len = 0;
+	u32 i;
+	int ret;
+
+	ret = ath9k_wmi_stickyreg(priv->wmi, 0, 0, 0, 0, &rsp);
+	if (ret)
+		return ret;
+
+	len += sprintf(buf + len,
+		       "firmware sticky registers (re-applied every tick)\n");
+	len += sprintf(buf + len, "count=%u (max %u)\n",
+		       rsp.count, WMI_CUSTOM_STICKY_MAX);
+	for (i = 0; i < rsp.count && i < WMI_CUSTOM_STICKY_MAX; i++)
+		len += sprintf(buf + len, "%u: reg=0x%04x mask=0x%08x bits=0x%08x\n",
+			       i, rsp.ent[i].reg, rsp.ent[i].mask,
+			       rsp.ent[i].bits);
+	len += sprintf(buf + len,
+		       "(write 'set <reg> <mask> <bits>', 'del <reg>', 'clear')\n");
+
+	return simple_read_from_buffer(user_buf, count, ppos, buf, len);
+}
+
+static ssize_t write_file_sticky(struct file *file,
+				 const char __user *user_buf,
+				 size_t count, loff_t *ppos)
+{
+	struct ath9k_htc_priv *priv = file->private_data;
+	struct wmi_custom_stickyreg_rsp rsp;
+	char kbuf[96], *tok, *cur;
+	u32 op = 0, reg = 0, mask = 0, bits = 0;
+	int ret, n;
+
+	if (count > sizeof(kbuf) - 1)
+		return -EINVAL;
+	if (copy_from_user(kbuf, user_buf, count))
+		return -EFAULT;
+	kbuf[count] = '\0';
+
+	cur = kbuf;
+	tok = strsep(&cur, " \t\n");
+	if (!tok)
+		return -EINVAL;
+	if (!strcmp(tok, "set")) {
+		op = 1;
+		n = 0;
+		while ((tok = strsep(&cur, " \t\n")) && n < 3) {
+			unsigned long v;
+			if (kstrtoul(tok, 0, &v))
+				return -EINVAL;
+			if (n == 0) reg = v;
+			else if (n == 1) mask = v;
+			else bits = v;
+			n++;
+		}
+		if (n != 3 || !mask || reg > 0xFFFF)
+			return -EINVAL;
+	} else if (!strcmp(tok, "del")) {
+		unsigned long v;
+		op = 2;
+		tok = strsep(&cur, " \t\n");
+		if (!tok || kstrtoul(tok, 0, &v) || v > 0xFFFF)
+			return -EINVAL;
+		reg = v;
+	} else if (!strcmp(tok, "clear")) {
+		op = 3;
+	} else {
+		return -EINVAL;
+	}
+
+	ret = ath9k_wmi_stickyreg(priv->wmi, op, reg, mask, bits, &rsp);
+	if (ret)
+		return ret;
+
+	return count;
+}
+
+static const struct file_operations fops_sticky = {
+	.read = read_file_sticky,
+	.write = write_file_sticky,
+	.open = simple_open,
+	.owner = THIS_MODULE,
+	.llseek = default_llseek,
+};
+
 /* CUSTOM BUILD: live noise floor monitor + raw CCA threshold knob.
  * Read: chain-0 noise floor in signed dBm (AR_PHY_CCA bits 19..27).
  * Write: raw minCCA threshold byte (AR_PHY_CCA bits 0..7, signed dBm
@@ -2548,6 +2643,8 @@ int ath9k_htc_init_debug(struct ath_hw *ah)
 			    priv, &fops_ratehist);
 	debugfs_create_file("autold", 0600, priv->debug.debugfs_phy,
 			    priv, &fops_autold);
+	debugfs_create_file("sticky", 0600, priv->debug.debugfs_phy,
+			    priv, &fops_sticky);
 
 	ath9k_cmn_debug_base_eeprom(priv->debug.debugfs_phy, priv->ah);
 	ath9k_cmn_debug_modal_eeprom(priv->debug.debugfs_phy, priv->ah);
