@@ -49,7 +49,11 @@ jobs:
                  "$HOME/ath9k-fw-build/ath9k_common.ko"
 
   firmware-build:
-    runs-on: ubuntu-latest
+    # ubuntu-24.04 on purpose: the Xtensa toolchain builds GMP 6.2.0 whose
+    # autoconf probes break under GCC's C23 default (gcc-15 on newer
+    # runners) - "long long reliability test 1". gcc-13 here defaults to
+    # gnu17 and configures cleanly.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Cache firmware build tree (includes Xtensa toolchain)
